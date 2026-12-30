@@ -97,6 +97,11 @@ keywords = []                      # names to spell correctly, e.g. ["DaVinci Re
 [transcribe.deepseek]
 usd_per_hour = 0.058               # for cost tracking only
 
+[captions]                         # subtitles and transcripts of what the computer plays. It never reaches the model that works the mouse and the keyboard
+by = ""                            # openai | deepseek | custom, as in [hear]: who writes it down. "": nobody has been chosen yet, the program asks before it listens for the first time
+folder = ""                        # where transcripts go. "": %USERPROFILE%\.sayhand\transcripts
+max_hours = 3.0                    # stop by itself after so many hours (0-24); 0: never
+
 [mouse]
 size = 20                          # pointer overlay size in px at 100% scaling
 rest_s = 4.0                       # the pointer stays during a task, then returns to the ball after this many seconds unless listening continuously (see stand_by_s)

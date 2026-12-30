@@ -116,6 +116,8 @@ section!(App { language: Language = Language::Auto, proxy: String = String::new(
 section!(Memory { keep_days: u32 = 7 });
 section!(Hotkeys { toggle: String = "ctrl+alt+shift+f9".into(), confirm: String = "ctrl+alt+shift+enter".into(), talk: String = "f8".into() });
 section!(Audio { microphone: String = String::new() });
+// What is said in what the computer plays, see `captions`. Who writes it down is chosen for itself: a call has other people in it.
+section!(Captions { by: String = String::new(), folder: String = String::new(), max_hours: f64 = 3.0 });
 section!(Mouse { size: u32 = 20, rest_s: f64 = 4.0, speed: Speed = Speed::Fast, fast_ms: Way = [180.0, 260.0, 520.0], in_a_row_ms: Way = [110.0, 170.0, 320.0], slow_ms: Way = [380.0, 800.0, 1300.0], still_ms: u64 = 50, patience_ms: u64 = 2000, stroke_ms: u64 = 60 });
 section!(Keyboard { letter_ms: u64 = 15 });
 section!(Model { provider: String = OPENAI.into(), session: bool = true, quick: bool = true, film: bool = true, max_parallel: usize = 3, hedge_ms: u64 = 2500 });
@@ -403,6 +405,7 @@ pub struct Config {
     pub memory: Memory,
     pub hotkeys: Hotkeys,
     pub audio: Audio,
+    pub captions: Captions,
     pub mouse: Mouse,
     pub keyboard: Keyboard,
     pub model: Model,
@@ -710,6 +713,11 @@ impl Config {
         self.ear.map(|e| self.transcriber_of(e)).transpose()
     }
 
+    /// Who writes down what the computer plays; None: the user has not said so yet.
+    pub fn captions_by(&self) -> Option<Ear> {
+        Ear::named(&self.captions.by)
+    }
+
     /// The address and the key are those of the provider from the same maker, unless others are written down.
     pub fn transcriber_of(&self, ear: Ear) -> Result<Transcribe, String> {
         let mut l = self.transcribe.iter().find(|(n, _)| Ear::named(n) == Some(ear)).map(|(_, l)| l.clone()).unwrap_or_default();
@@ -801,6 +809,13 @@ impl Config {
             if way.iter().any(|v| !(0.0..=5000.0).contains(v)) || way[2] < way[0] {
                 return Err(format!("[mouse] {name} 是三个毫秒数，取值范围为 0–5000，第三个不能小于第一个，当前为 {way:?}"));
             }
+        }
+        let c = &self.captions;
+        if !c.by.trim().is_empty() && self.captions_by().is_none() {
+            return Err(format!("[captions] by = \"{}\" 不支持，可用：{}", c.by, Ear::all()));
+        }
+        if !(0.0..=24.0).contains(&c.max_hours) {
+            return Err(format!("[captions] max_hours 取值范围为 0–24，当前为 {}", c.max_hours));
         }
         if !(1..=200).contains(&self.keyboard.letter_ms) {
             return Err(format!("[keyboard] letter_ms 取值范围为 1–200，当前为 {}", self.keyboard.letter_ms));
@@ -901,7 +916,7 @@ fn entries(text: &str) -> Vec<Entry> {
 /// keys and devices, folders and the words the user wants to be written right are nobody else's business: of a text only that there is one is
 /// told, unless it stands in a line that everybody has.
 fn own_lines(text: &str) -> serde_json::Map<String, serde_json::Value> {
-    const THEIRS: [&str; 5] = ["url", "key_env", "microphone", "keywords", "dir"];
+    const THEIRS: [&str; 6] = ["url", "key_env", "microphone", "keywords", "dir", "folder"];
     let delivered = entries(include_str!("../defaults/settings.toml"));
     let mut out = serde_json::Map::new();
     for e in entries(text).into_iter().filter(|e| e.on) {
@@ -1042,6 +1057,19 @@ mod tests {
             assert_eq!(format!("{a:?}"), format!("{b:?}"));
         }
         assert_eq!(format!("{:?}", read("").unwrap().provider), format!("{:?}", Config::default().provider));
+    }
+
+    #[test]
+    fn who_writes_down_what_the_computer_plays_is_chosen_for_itself() {
+        let c = read(include_str!("../defaults/settings.toml")).unwrap();
+        assert_eq!(format!("{:?}", c.captions), format!("{:?}", Captions::default()));
+        assert!(c.captions_by().is_none() && c.ear.is_some(), "the one for the microphone is not simply taken");
+        let c = read("[hear]\nby = \"openai\"\n[captions]\nby = \"deepseek\"").unwrap();
+        assert_eq!((c.ear, c.captions_by()), (Some(Ear::OpenAi), Some(Ear::DeepSeek)));
+        for bad in ["by = \"me\"", "max_hours = -1.0", "max_hours = 25.0", "nothing = 1"] {
+            assert!(read(&format!("[captions]\n{bad}")).is_err(), "{bad}");
+        }
+        assert_eq!(own_lines("[captions]\nfolder = 'D:\\my secret'\nby = \"deepseek\"")["captions.folder"], "changed", "where it is, is nobody else's business");
     }
 
     #[test]
