@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 
 /// Live by the minute: only listening, and also watching. A session that watches costs at least 15 seconds.
 pub const LIVE_PER_MIN: f64 = 0.05;
@@ -80,12 +80,21 @@ struct Inner {
     today: f64,
     day: String,
     held: f64,
-    run: f64,
-    /// Of this run, by what it was for.
+}
+
+/// What goes on since a ledger was opened. Whoever opens it once more begins at nothing.
+#[derive(Default)]
+struct Run {
+    usd: f64,
+    /// By what it was for.
     by: HashMap<String, f64>,
-    /// What this run's requests on the ChatGPT plan would have cost with an API key.
+    /// What the requests on the ChatGPT plan would have cost with an API key.
     worth: f64,
 }
+
+/// The files that are open. The work and the captions each open the ledger, with limits of their own, and what one of them spends has to count
+/// for the other at once.
+static OPEN: Mutex<Vec<(PathBuf, Weak<Mutex<Inner>>)>> = Mutex::new(vec![]);
 
 impl Inner {
     /// On another day nothing has been spent yet. Asked before every look at a limit: once it is reached, nothing is booked any more that
@@ -101,6 +110,7 @@ impl Inner {
 #[derive(Clone)]
 pub struct Ledger {
     inner: Arc<Mutex<Inner>>,
+    run: Arc<Mutex<Run>>,
     budget: Budget,
     price: Price,
     /// Requests to the model are paid by the ChatGPT plan.
@@ -143,6 +153,21 @@ fn sum_up(path: &Path, today: &str) -> Result<()> {
 
 impl Ledger {
     pub fn open(path: &Path, budget: Budget, price: Price) -> Result<Self> {
+        let mut open = OPEN.lock().unwrap();
+        open.retain(|o| o.1.strong_count() > 0);
+        let there = open.iter().find(|o| o.0 == path).and_then(|o| o.1.upgrade());
+        let inner = match there {
+            Some(i) => i,
+            None => {
+                let i = Arc::new(Mutex::new(Self::read(path)?));
+                open.push((path.into(), Arc::downgrade(&i)));
+                i
+            }
+        };
+        Ok(Self { inner, run: Arc::default(), budget, price, plan: false })
+    }
+
+    fn read(path: &Path) -> Result<Inner> {
         let day = today();
         if path.metadata().is_ok_and(|m| m.len() > LARGE) {
             // it only takes more space if this does not work
@@ -159,8 +184,7 @@ impl Ledger {
             }
         }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
-        let inner = Inner { file, total, today: spent_today, day, held: 0.0, run: 0.0, by: HashMap::new(), worth: 0.0 };
-        Ok(Self { inner: Arc::new(Mutex::new(inner)), budget, price, plan: false })
+        Ok(Inner { file, total, today: spent_today, day, held: 0.0 })
     }
 
     pub fn on_plan(mut self, plan: bool) -> Self {
@@ -169,13 +193,16 @@ impl Ledger {
     }
 
     pub fn charge(&self, kind: &str, usd: f64, info: Value) {
+        {
+            let mut run = self.run.lock().unwrap();
+            run.usd += usd;
+            run.worth += info["worth"].as_f64().unwrap_or(0.0);
+            *run.by.entry(kind.into()).or_default() += usd;
+        }
         let mut i = self.inner.lock().unwrap();
         i.new_day();
         i.total += usd;
         i.today += usd;
-        i.run += usd;
-        i.worth += info["worth"].as_f64().unwrap_or(0.0);
-        *i.by.entry(kind.into()).or_default() += usd;
         let at = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f").to_string();
         let _ = writeln!(i.file, "{}", json!({"at": at, "kind": kind, "usd": usd, "info": info}));
     }
@@ -195,27 +222,33 @@ impl Ledger {
     }
 
     pub fn exhausted(&self) -> bool {
+        self.used(1.0)
+    }
+
+    /// So much of a limit is spent already, 0 to 1. What only goes along with the work stops before the work has to.
+    pub fn used(&self, share: f64) -> bool {
         let mut i = self.inner.lock().unwrap();
         i.new_day();
         let b = &self.budget;
-        (b.daily_usd > 0.0 && i.today >= b.daily_usd) || (b.total_usd > 0.0 && i.total >= b.total_usd)
+        (b.daily_usd > 0.0 && i.today >= share * b.daily_usd) || (b.total_usd > 0.0 && i.total >= share * b.total_usd)
     }
 
     /// What the model has cost in this run.
     pub fn model(&self) -> f64 {
-        self.inner.lock().unwrap().by.get(MODEL).copied().unwrap_or(0.0)
+        self.run.lock().unwrap().by.get(MODEL).copied().unwrap_or(0.0)
     }
 
     /// What the plan has paid for in this run, at API prices.
     pub fn worth(&self) -> f64 {
-        self.inner.lock().unwrap().worth
+        self.run.lock().unwrap().worth
     }
 
     /// (this run, today, whole ledger)
     pub fn spent(&self) -> (f64, f64, f64) {
+        let run = self.run.lock().unwrap().usd;
         let mut i = self.inner.lock().unwrap();
         i.new_day();
-        (i.run, i.today, i.total)
+        (run, i.today, i.total)
     }
 }
 
@@ -292,6 +325,23 @@ mod tests {
         assert!((l.model() - one).abs() < 1e-12, "without what the listener cost");
         let again = Ledger::open(&p, Budget { daily_usd: one, total_usd: 0.0 }, Price::default()).unwrap();
         assert!(again.exhausted());
+        std::fs::remove_file(&p).unwrap();
+    }
+
+    #[test]
+    fn whoever_opens_it_too_sees_what_the_other_spends() {
+        let p = std::env::temp_dir().join(format!("sayhand-ledger-two-{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let open = |daily_usd| Ledger::open(&p, Budget { daily_usd, total_usd: 0.0 }, Price::default()).unwrap();
+        let (work, captions) = (open(1.0), open(1.0));
+        captions.charge("captions", 0.9, json!({}));
+        assert!(captions.used(0.9) && !captions.exhausted() && !work.exhausted(), "the work can still go on");
+        assert_eq!((work.spent(), captions.spent()), ((0.0, 0.9, 0.9), (0.9, 0.9, 0.9)), "each has a run of its own");
+        work.charge("model", 0.2, json!({}));
+        assert!(captions.exhausted() && captions.model() == 0.0);
+        drop((work, captions));
+        assert_eq!(open(0.0).spent().1, 1.1, "nobody has it open any more, so it is read again");
+        assert!(!open(0.0).used(0.0), "without a limit there is none");
         std::fs::remove_file(&p).unwrap();
     }
 
