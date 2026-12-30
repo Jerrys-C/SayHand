@@ -176,7 +176,7 @@ fn open(tx: Sender<Raw>) -> Result<(cpal::Stream, Speaker)> {
         // the clocks of the device and of this computer need not have begun at the same time, only the difference counts
         let _ = tx.send(Raw::Data(if ago < SLOWEST { now.checked_sub(ago).unwrap_or(now) } else { now }, d));
     };
-    let stream = audio::stream(&dev, &cfg, data, move |e| drop(tx2.send(Raw::Err(e))))?;
+    let stream = audio::stream(&dev, &cfg, data, move |e| drop(tx2.send(Raw::Err(e)))).context("无法录制扬声器播放的声音")?;
     Ok((stream, Speaker { name, rate: cfg.sample_rate(), channels: cfg.channels() as usize }))
 }
 

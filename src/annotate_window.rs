@@ -447,6 +447,33 @@ impl Pill {
     }
 }
 
+/// A window for the eyes of the user alone, like the bar: without being left out of captures there is none.
+pub struct Private {
+    pub d2: D2,
+    sheet: Sheet,
+}
+
+impl Private {
+    pub fn new() -> Result<Self> {
+        let sheet = Sheet::new()?;
+        unsafe { SetWindowDisplayAffinity(sheet.hwnd, WDA_EXCLUDEFROMCAPTURE)? };
+        Ok(Self { d2: D2::new()?, sheet })
+    }
+
+    /// Nothing to draw: the window is gone.
+    pub fn show(&mut self, draws: &[Draw], area: Rf) -> Result<()> {
+        self.sheet.show(&mut self.d2, draws, Some(area))
+    }
+
+    /// Windows wants to talk to every window now and then.
+    pub fn pump(&self) {
+        let mut m = MSG::default();
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+            unsafe { DispatchMessageW(&m) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

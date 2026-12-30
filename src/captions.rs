@@ -6,6 +6,8 @@
 //!
 //! While the user talks to us, this goes on but makes room: one question at a time goes to the service, so that their own words are not held up,
 //! and what is left of the budget for the end of it belongs to the work.
+#[path = "caption_window.rs"]
+mod caption_window;
 #[path = "system_audio.rs"]
 mod system_audio;
 #[path = "transcript.rs"]
@@ -19,9 +21,10 @@ use crate::trouble::Trouble;
 use crate::voice::{Cut, Gate, LENGTH};
 use crate::{audio, ui};
 use anyhow::Result;
+use caption_window::Window;
 use serde_json::json;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use system_audio::{Heard, Loopback, length};
@@ -66,18 +69,25 @@ struct Line {
     text: Result<String, Gap>,
 }
 
-/// Where the words are to be seen.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Show {
-    Terminal,
-    Nowhere,
+/// Where the words go. That can change while it goes on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Want {
+    pub terminal: bool,
+    /// On the screen, so many lines at a time.
+    pub window: Option<usize>,
+    /// Into two new files in this folder.
+    pub folder: Option<PathBuf>,
+}
+
+impl Want {
+    fn any(&self) -> bool {
+        self.terminal || self.window.is_some() || self.folder.is_some()
+    }
 }
 
 pub struct How {
     pub source: Source,
-    pub show: Show,
-    /// Write them into two new files in this folder.
-    pub folder: Option<PathBuf>,
+    pub want: Want,
     /// It ends by itself after so long.
     pub most: Option<Duration>,
 }
@@ -91,8 +101,8 @@ pub enum End {
     Played,
     /// It has gone on for as long as it may.
     Long,
-    /// Its files cannot be written any more, and nobody would see the words anywhere else.
-    NotWritten,
+    /// What it was for does not work any more: the files cannot be written, say, and nobody would see the words anywhere else.
+    Useless,
     /// Somebody has to do something about it first: a key, money, the limit the user has set.
     Trouble(Trouble),
     Crashed,
@@ -109,8 +119,12 @@ pub enum News {
     Nothing,
     /// The service does not answer; or it does again.
     Interrupted(bool),
-    /// The files cannot be written any more, the rest goes on.
+    /// This file is being written; the one with the subtitles has the same name.
+    Writes(PathBuf),
+    /// No files, or not any more, and why.
     NotWritten(String),
+    /// No window, and why.
+    NotShown(String),
     Over(End),
 }
 
@@ -118,8 +132,7 @@ pub enum News {
 pub struct Captions {
     stop: watch::Sender<bool>,
     talking: watch::Sender<bool>,
-    /// The file to read, if there is one.
-    pub file: Option<PathBuf>,
+    want: watch::Sender<Want>,
 }
 
 impl Captions {
@@ -127,31 +140,44 @@ impl Captions {
     pub fn start(how: How, by: Transcriber, ledger: Ledger, log: Log, news: impl Fn(News) + Send + Sync + 'static) -> Result<Self> {
         let t0 = Instant::now();
         // what cannot work is known before anybody is listened to
-        let (files, file) = how.folder.as_deref().map(Files::create).transpose()?.unzip();
+        let mut out = Out { terminal: how.want.terminal, ..Default::default() };
+        out.show(how.want.window)?;
+        let file = out.write(how.want.folder.as_deref(), Duration::ZERO)?;
         let (loopback, sound) = system_audio::start(&how.source, t0).inspect_err(|_| {
             // nobody needs empty ones
+            out.files = None;
             for f in file.iter().flat_map(|f| [f.clone(), f.with_extension("srt")]) {
                 let _ = std::fs::remove_file(f);
             }
         })?;
-        let ((stop, stopped), (talking, talks)) = (watch::channel(false), watch::channel(false));
-        log.ev("captions", json!({"by": by.name(), "files": files.is_some(), "shown": how.show != Show::Nowhere}));
-        let keep = if files.is_some() { KEEP_WRITTEN } else { KEEP_SHOWN };
+        log.ev("captions", json!({"by": by.name(), "files": file.is_some(), "window": how.want.window.is_some()}));
+        if let Some(f) = file {
+            news(News::Writes(f));
+        }
         let news = Arc::new(news);
-        let desk = Desk { by: Arc::new(by), ledger, log: log.clone(), news: news.clone(), show: how.show, files, keep, most: how.most, t0, pieces: VecDeque::new(), number: 0, flying: 0, again: PAUSE, until: None, gap: None, written: 0, gaps: 0, loud: false, told: false, lost: false };
-        let work = tokio::spawn(desk.work(sound, loopback, stopped, talks));
+        let (orders, me) = Orders::new(how.want);
+        let work = tokio::spawn(Desk::new(by, ledger, log.clone(), news.clone(), out, how.most, t0).work(sound, loopback, orders));
         tokio::spawn(async move {
             // whatever happens in there, only this comes to an end
             let end = work.await.unwrap_or(End::Crashed);
             log.ev("captions_over", json!({"why": format!("{end:?}"), "s": t0.elapsed().as_secs()}));
             news(News::Over(end));
         });
-        Ok(Self { stop, talking, file })
+        Ok(me)
     }
 
     /// The user talks to us, or has stopped doing so.
     pub fn talking(&self, yes: bool) {
         self.talking.send_replace(yes);
+    }
+
+    /// The words are to go somewhere else from now on. Nowhere at all: that is the end of it.
+    pub fn want(&self, w: Want) {
+        if w.any() {
+            self.want.send_replace(w);
+        } else {
+            self.stop();
+        }
     }
 
     /// What is on its way is still written down. `News::Over` says when that is done.
@@ -163,6 +189,75 @@ impl Captions {
 impl Drop for Captions {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// The other end of `Captions`.
+struct Orders {
+    stop: watch::Receiver<bool>,
+    talking: watch::Receiver<bool>,
+    want: watch::Receiver<Want>,
+}
+
+impl Orders {
+    fn new(want: Want) -> (Self, Captions) {
+        let ((stop, a), (talking, b), (want, c)) = (watch::channel(false), watch::channel(false), watch::channel(want));
+        (Self { stop: a, talking: b, want: c }, Captions { stop, talking, want })
+    }
+}
+
+/// Everything the words go to.
+#[derive(Default)]
+struct Out {
+    terminal: bool,
+    window: Option<(usize, Window)>,
+    files: Option<Files>,
+    folder: Option<PathBuf>,
+    /// What was said from then on is not for the files any more.
+    until: Option<Duration>,
+}
+
+impl Out {
+    fn show(&mut self, lines: Option<usize>) -> Result<()> {
+        if self.window.as_ref().map(|w| w.0) != lines {
+            self.window = None;
+            self.window = lines.map(|n| Ok::<_, anyhow::Error>((n, Window::open(n)?))).transpose()?;
+        }
+        Ok(())
+    }
+
+    /// Returns the file to read if there is a new one. `now`: its times are counted from here on.
+    fn write(&mut self, folder: Option<&Path>, now: Duration) -> Result<Option<PathBuf>> {
+        if self.folder.as_deref() == folder {
+            return Ok(None);
+        }
+        // what is on its way to the service was said before this
+        (self.folder, self.until) = (None, Some(now));
+        let Some(folder) = folder else { return Ok(None) };
+        let (files, path) = Files::create(folder, now)?;
+        (self.files, self.folder, self.until) = (Some(files), Some(folder.into()), None);
+        Ok(Some(path))
+    }
+
+    /// Somebody gets to see what comes from now on.
+    fn any(&self) -> bool {
+        self.terminal || self.window.is_some() || self.folder.is_some()
+    }
+
+    /// An error: the files cannot be written any more.
+    fn tell(&mut self, line: &Line) -> Result<()> {
+        if self.terminal {
+            ui::line(&transcript::read(line));
+        }
+        if let Some((_, w)) = &self.window {
+            w.say(transcript::words(line));
+        }
+        if self.until.is_some_and(|u| line.from >= u) {
+            self.files = None;
+        }
+        let Some(f) = &mut self.files else { return Ok(()) };
+        // what is written already stays
+        f.write(line).inspect_err(|_| (self.files, self.folder) = (None, None))
     }
 }
 
@@ -185,10 +280,9 @@ struct Desk<N> {
     ledger: Ledger,
     log: Log,
     news: Arc<N>,
-    show: Show,
-    files: Option<Files>,
-    /// So much sound is kept at most.
-    keep: Duration,
+    out: Out,
+    /// So much sound is kept at most: without files, and with them.
+    keep: [Duration; 2],
     most: Option<Duration>,
     t0: Instant,
     /// In the order in which they were said.
@@ -206,15 +300,17 @@ struct Desk<N> {
     /// Something was to be heard.
     loud: bool,
     told: bool,
-    /// The files were all there was, and they cannot be written any more.
-    lost: bool,
 }
 
 /// The number of a piece, and what came of it.
 type Answer = (u64, Result<String, String>);
 
 impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
-    async fn work(mut self, mut sound: mpsc::Receiver<Heard>, loopback: Loopback, mut stopped: watch::Receiver<bool>, mut talks: watch::Receiver<bool>) -> End {
+    fn new(by: Transcriber, ledger: Ledger, log: Log, news: Arc<N>, out: Out, most: Option<Duration>, t0: Instant) -> Self {
+        Self { by: Arc::new(by), ledger, log, news, out, keep: [KEEP_SHOWN, KEEP_WRITTEN], most, t0, pieces: VecDeque::new(), number: 0, flying: 0, again: PAUSE, until: None, gap: None, written: 0, gaps: 0, loud: false, told: false }
+    }
+
+    async fn work(mut self, mut sound: mpsc::Receiver<Heard>, loopback: Loopback, mut o: Orders) -> End {
         let (tx, mut answers) = mpsc::unbounded_channel::<Answer>();
         let (mut gate, mut tick) = (Gate::media(), tokio::time::interval(Duration::from_millis(500)));
         let mut spoken = None;
@@ -242,16 +338,20 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
                         (self.news)(News::Nothing);
                     }
                 }
-                _ = talks.changed() => {}
-                _ = stopped.wait_for(|s| *s) => break End::Asked,
+                Ok(()) = o.talking.changed() => {}
+                Ok(()) = o.want.changed() => {
+                    let want = o.want.borrow_and_update().clone();
+                    self.change(&want);
+                }
+                _ = o.stop.wait_for(|s| *s) => break End::Asked,
             }
-            if let Err(x) = self.ask(*talks.borrow(), &tx) {
+            if let Err(x) = self.ask(*o.talking.borrow(), &tx) {
                 break End::Trouble(x);
             }
             self.pass_on();
             // nothing is paid for that nobody gets to see
-            if self.lost {
-                break End::NotWritten;
+            if !self.out.any() {
+                break End::Useless;
             }
         };
         // nobody is listened to any more
@@ -270,12 +370,24 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
         end
     }
 
+    /// The words go somewhere else from now on.
+    fn change(&mut self, want: &Want) {
+        if let Err(e) = self.out.show(want.window) {
+            (self.news)(News::NotShown(format!("{e:#}")));
+        }
+        match self.out.write(want.folder.as_deref(), self.t0.elapsed()) {
+            Ok(Some(f)) => (self.news)(News::Writes(f)),
+            Ok(None) => {}
+            Err(e) => (self.news)(News::NotWritten(format!("{e:#}"))),
+        }
+    }
+
     /// What is on its way comes in, as long as somebody would still wait for it.
     async fn finish(&mut self, end: End, mut answers: mpsc::UnboundedReceiver<Answer>, tx: mpsc::UnboundedSender<Answer>) -> End {
-        let last = tokio::time::sleep(if self.files.is_some() || self.show == Show::Terminal { LAST } else { LAST_SHOWN });
+        let last = tokio::time::sleep(if self.out.files.is_some() || self.out.terminal { LAST } else { LAST_SHOWN });
         tokio::pin!(last);
         // there is no use in asking somebody who says no
-        while !matches!(end, End::Trouble(_) | End::NotWritten) && self.pieces.iter().any(|p| !matches!(p.state, State::Done(_))) {
+        while !matches!(end, End::Trouble(_) | End::Useless) && self.pieces.iter().any(|p| !matches!(p.state, State::Done(_))) {
             if self.ask(false, &tx).is_err() {
                 break;
             }
@@ -318,8 +430,9 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
         let long = |p: &Piece| if matches!(p.state, State::Done(_)) { Duration::ZERO } else { p.to - p.from };
         let mut all: Duration = self.pieces.iter().map(long).sum();
         let why = if self.until.is_some() { Gap::Offline } else { Gap::TooSlow };
+        let keep = self.keep[self.out.files.is_some() as usize];
         for p in &mut self.pieces {
-            if all <= self.keep {
+            if all <= keep {
                 break;
             }
             if let State::Waits = p.state {
@@ -419,17 +532,7 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
 
     fn tell(&mut self, line: Line) {
         if line.text.is_ok() { self.written += 1 } else { self.gaps += 1 }
-        match self.show {
-            Show::Terminal => ui::line(&transcript::read(&line)),
-            Show::Nowhere => {}
-        }
-        if let Some(f) = &mut self.files
-            && let Err(e) = f.write(&line)
-        {
-            // what is written already stays
-            self.files = None;
-            self.lost = self.show == Show::Nowhere;
-            self.keep = KEEP_SHOWN;
+        if let Err(e) = self.out.tell(&line) {
             self.log.ev("captions_not_written", json!({"error": format!("{e:#}")}));
             (self.news)(News::NotWritten(format!("{e:#}")));
         }

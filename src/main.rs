@@ -331,7 +331,7 @@ async fn hearing(cfg: &config::Config, http: &reqwest::Client) -> Result<Hearing
 
 /// Somebody who writes down whole sentences, for what the computer plays. It is one of its own: the one for the microphone takes one sentence
 /// after the other, so the user would have to wait for the video.
-async fn writer(cfg: &config::Config, ear: config::Ear, http: &reqwest::Client) -> Result<transcriber::Transcriber> {
+pub(crate) async fn writer(cfg: &config::Config, ear: config::Ear, http: &reqwest::Client) -> Result<transcriber::Transcriber> {
     let mut to = cfg.transcriber_of(ear).map_err(anyhow::Error::msg)?;
     // four times the price, and a session ends after an hour
     to.streaming_model.clear();
@@ -345,7 +345,7 @@ async fn writer(cfg: &config::Config, ear: config::Ear, http: &reqwest::Client) 
 }
 
 /// Where transcripts go.
-fn transcripts(cfg: &config::Config) -> Result<PathBuf> {
+pub(crate) fn transcripts(cfg: &config::Config) -> Result<PathBuf> {
     match cfg.captions.folder.trim() {
         "" => Ok(key::Safe::usual().context("USERPROFILE?")?.folder().join("transcripts")),
         f => Ok(PathBuf::from(f)),
@@ -354,7 +354,7 @@ fn transcripts(cfg: &config::Config) -> Result<PathBuf> {
 
 /// What is said in what the computer plays, in the terminal. There is no agent here at all.
 async fn transcribe(cfg: config::Config, mut args: Args) -> Result<()> {
-    use captions::{Captions, End, How, News, Show, Source};
+    use captions::{Captions, End, How, News, Source, Want};
     let by = args.value("--by")?;
     let (save, folder) = (args.flag("--save"), args.value("--folder")?);
     let once = args.value("--once")?.map(|s| s.parse::<u64>()).transpose()?.map(Duration::from_secs);
@@ -371,11 +371,8 @@ async fn transcribe(cfg: config::Config, mut args: Args) -> Result<()> {
     println!("电脑播放的人声会发给 {} 转写，包括通话、会议和通知里的声音；录别人的话之前请先征得同意", by.name());
     let most = Some(cfg.captions.max_hours).filter(|h| *h > 0.0).map(|h| Duration::from_secs_f64(h * 3600.0));
     let (tx, mut news) = tokio::sync::mpsc::unbounded_channel();
-    let how = How { source, show: Show::Terminal, folder, most: once.or(most) };
+    let how = How { source, want: Want { terminal: true, window: None, folder }, most: once.or(most) };
     let captions = Captions::start(how, by, ledger.clone(), log, move |n| drop(tx.send(n)))?;
-    if let Some(f) = &captions.file {
-        println!("写入：{}，同名的 .srt 是字幕", f.display());
-    }
     println!("按 Ctrl+C 停止");
     let mut stopping = false;
     loop {
@@ -397,9 +394,11 @@ async fn transcribe(cfg: config::Config, mut args: Args) -> Result<()> {
             News::Nothing => say!("！一分钟没有录到声音：可能没有在播放、播放的是受保护的内容，或声音走了别的设备"),
             News::Interrupted(true) => say!("！转写服务没有回应，恢复后会补上"),
             News::Interrupted(false) => say!("转写服务已恢复"),
+            News::Writes(f) => say!("写入：{}，同名的 .srt 是字幕", f.display()),
+            News::NotShown(why) => say!("！{why}"),
             News::NotWritten(why) => say!("！文件写不进去，只在这里显示：{why}"),
             News::Over(End::Trouble(x)) => bail!("已停止：{}", x.text()),
-            News::Over(End::NotWritten) => bail!("已停止：文件写不进去"),
+            News::Over(End::Useless) => bail!("已停止：文件写不进去"),
             News::Over(End::Crashed) => bail!("转写部分出错，已停止"),
             News::Over(end) => {
                 say!("{}，费用约 {:.4} 美元", if end == End::Long { "已到时间上限，停止" } else { "已停止" }, ledger.spent().0);

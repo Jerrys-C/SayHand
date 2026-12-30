@@ -15,6 +15,7 @@ struct Rig {
     news: Arc<Mutex<Vec<News>>>,
     sound: Option<mpsc::Sender<Heard>>,
     captions: Captions,
+    file: Option<PathBuf>,
     now: Duration,
     over: tokio::sync::oneshot::Receiver<End>,
 }
@@ -35,13 +36,14 @@ fn rig(name: &str, url: &str, files: bool, budget: Budget, keep: Duration) -> Ri
     let _ = std::fs::remove_dir_all(&dir);
     let log = Log::open(&dir, false).unwrap();
     let ledger = Ledger::open(&dir.join("costs.jsonl"), budget, Default::default()).unwrap();
-    let (files, file) = files.then(|| Files::create(&dir.join("out")).unwrap()).unzip();
+    let mut out = Out { terminal: !files, ..Default::default() };
+    let file = out.write(files.then(|| dir.join("out")).as_deref(), Duration::ZERO).unwrap();
     let (news, (tx, rx), (over, ended)) = (Arc::new(Mutex::new(vec![])), mpsc::channel(100_000), tokio::sync::oneshot::channel());
     let told = news.clone();
-    let ((stop, stopped), (talking, talks)) = (watch::channel(false), watch::channel(false));
-    let desk = Desk { by: Arc::new(service(url)), ledger: ledger.clone(), log, news: Arc::new(move |n| told.lock().unwrap().push(n)), show: Show::Nowhere, files, keep, most: None, t0: Instant::now(), pieces: VecDeque::new(), number: 0, flying: 0, again: Duration::from_millis(100), until: None, gap: None, written: 0, gaps: 0, loud: false, told: false, lost: false };
-    tokio::spawn(async move { drop(over.send(desk.work(rx, Loopback::default(), stopped, talks).await)) });
-    Rig { dir, ledger, news, sound: Some(tx), captions: Captions { stop, talking, file }, now: Duration::ZERO, over: ended }
+    let (orders, captions) = Orders::new(Want { terminal: !files, window: None, folder: out.folder.clone() });
+    let desk = Desk { keep: [keep; 2], again: Duration::from_millis(100), ..Desk::new(service(url), ledger.clone(), log, Arc::new(move |n| told.lock().unwrap().push(n)), out, None, Instant::now()) };
+    tokio::spawn(async move { drop(over.send(desk.work(rx, Loopback::default(), orders).await)) });
+    Rig { dir, ledger, news, sound: Some(tx), captions, file, now: Duration::ZERO, over: ended }
 }
 
 impl Rig {
@@ -66,7 +68,7 @@ impl Rig {
     }
 
     fn text(&self) -> String {
-        std::fs::read_to_string(self.captions.file.as_ref().unwrap()).unwrap().trim_start_matches('\u{feff}').to_string()
+        std::fs::read_to_string(self.file.as_ref().unwrap()).unwrap().trim_start_matches('\u{feff}').to_string()
     }
 }
 
@@ -114,7 +116,7 @@ async fn a_video_cannot_give_orders() {
 
     // who writes captions knows nothing of whoever works the mouse, and the other way round
     let code = |s: &str| s.lines().map(str::trim).filter(|l| !l.starts_with("//")).collect::<Vec<_>>().join("\n");
-    for (name, text) in [("captions.rs", include_str!("captions.rs")), ("system_audio.rs", include_str!("system_audio.rs")), ("transcript.rs", include_str!("transcript.rs"))] {
+    for (name, text) in [("captions.rs", include_str!("captions.rs")), ("system_audio.rs", include_str!("system_audio.rs")), ("transcript.rs", include_str!("transcript.rs")), ("caption_window.rs", include_str!("caption_window.rs"))] {
         for word in ["agent", "executor", "ListenEv", "Ev::", "GuardEv", "input::", "vision", "conversation", "memory", "set_front", "ui::front", "ui::note"] {
             assert!(!code(text).contains(word), "{name}: {word}");
         }
@@ -123,7 +125,7 @@ async fn a_video_cannot_give_orders() {
         ("agent.rs", include_str!("agent.rs")), ("push_to_talk.rs", include_str!("push_to_talk.rs")), ("open_mic.rs", include_str!("open_mic.rs")), ("listener.rs", include_str!("listener.rs")),
         ("executor.rs", include_str!("executor.rs")), ("vision.rs", include_str!("vision.rs")), ("conversation.rs", include_str!("conversation.rs")), ("memory.rs", include_str!("memory.rs")),
     ] {
-        for word in ["captions", "Captions", "system_audio", "SystemSound", "transcript::", "Loopback"] {
+        for word in ["captions", "Captions", "system_audio", "SystemSound", "transcript::", "Loopback", "caption_window", "subtitles"] {
             assert!(!code(text).contains(word), "{name}: {word}");
         }
     }
@@ -243,19 +245,53 @@ async fn a_recording_goes_the_whole_way() {
     let (url, _got) = stand_in(|_, _| said("你好。")).await;
     let ledger = Ledger::open(&dir.join("costs.jsonl"), Budget::default(), Default::default()).unwrap();
     let (tx, mut news) = mpsc::unbounded_channel();
-    let how = |folder| How { source: Source::Wav(wav.clone()), show: Show::Nowhere, folder, most: None };
-    let c = Captions::start(how(Some(dir.clone())), service(&url), ledger.clone(), Log::open(&dir, false).unwrap(), move |n| drop(tx.send(n))).unwrap();
-    assert_eq!(tokio::time::timeout(Duration::from_secs(10), news.recv()).await.unwrap(), Some(News::Over(End::Played)));
-    let file = c.file.clone().unwrap();
+    let how = |folder| How { source: Source::Wav(wav.clone()), want: Want { folder: Some(folder), ..Default::default() }, most: None };
+    let c = Captions::start(how(dir.clone()), service(&url), ledger.clone(), Log::open(&dir, false).unwrap(), move |n| drop(tx.send(n))).unwrap();
+    let mut next = async || tokio::time::timeout(Duration::from_secs(10), news.recv()).await.unwrap().unwrap();
+    let News::Writes(file) = next().await else { panic!() };
+    assert_eq!(next().await, News::Over(End::Played));
     assert!(std::fs::read_to_string(&file).unwrap().contains("[00:00:00] 你好。"));
     // whoever cannot listen leaves no empty files behind
     let all = || std::fs::read_dir(&dir).unwrap().count();
     let before = all();
-    let gone = How { source: Source::Wav(dir.join("nothing.wav")), ..how(Some(dir.clone())) };
+    let gone = How { source: Source::Wav(dir.join("nothing.wav")), ..how(dir.clone()) };
     assert!(Captions::start(gone, service(&url), ledger.clone(), Log::open(&dir, false).unwrap(), |_| ()).is_err());
     assert!(all() <= before + 1, "but the log");
     // nor does it begin where nothing can be written
-    assert!(Captions::start(how(Some(wav.join("below a file"))), service(&url), ledger.clone(), Log::open(&dir, false).unwrap(), |_| ()).is_err());
+    assert!(Captions::start(how(wav.join("below a file")), service(&url), ledger.clone(), Log::open(&dir, false).unwrap(), |_| ()).is_err());
     drop((c, ledger));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_words_can_go_somewhere_else_while_it_goes_on() {
+    let (url, _got) = stand_in(|n, _| said(&format!("第{n}句。"))).await;
+    let mut r = rig("change", &url, false, Budget::default(), KEEP_WRITTEN);
+    let (a, b) = (r.dir.join("a"), r.dir.join("b"));
+    let want = |folder: Option<&PathBuf>| Want { terminal: true, window: None, folder: folder.cloned() };
+    let writes = |r: &Rig| r.news.lock().unwrap().iter().filter_map(|n| if let News::Writes(f) = n { Some(f.clone()) } else { None }).collect::<Vec<_>>();
+    let soon = Duration::from_millis(400);
+    // the sound is as late as it is on a computer, so that both clocks say the same
+    r.says(1);
+    tokio::time::sleep(soon).await;
+    r.captions.want(want(Some(&a)));
+    tokio::time::sleep(soon).await;
+    assert_eq!(writes(&r).len(), 1);
+    r.now = Duration::from_secs(3);
+    r.says(2);
+    tokio::time::sleep(soon).await;
+    // a second folder is a second pair of files, and what was said by then stays in the first one
+    r.captions.want(want(Some(&b)));
+    tokio::time::sleep(soon).await;
+    r.now = Duration::from_secs(9);
+    r.says(1);
+    tokio::time::sleep(soon).await;
+    let read = |f: &PathBuf| std::fs::read_to_string(f).unwrap();
+    let files = writes(&r);
+    assert!(files[0].starts_with(&a) && files[1].starts_with(&b), "{files:?}");
+    assert!(!read(&files[0]).contains("第0句") && read(&files[0]).contains("第1句") && read(&files[0]).contains("第2句") && !read(&files[0]).contains("第3句"), "{}", read(&files[0]));
+    assert!(read(&files[1]).contains("[00:00:07] 第3句。") || read(&files[1]).contains("[00:00:06] 第3句。"), "times begin with the file: {}", read(&files[1]));
+    // nowhere at all: it is over
+    r.captions.want(Want::default());
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), &mut r.over).await.unwrap().unwrap(), End::Asked);
 }
