@@ -37,6 +37,11 @@ const SHORT_HELD: usize = 20;
 /// So much of the silence before the first word goes along.
 const BEFORE_HELD: usize = 25;
 
+/// The same three for what the computer plays. Narrators hardly pause, and nobody wants to read ten seconds of talk at once.
+const LONG_MEDIA: usize = 125;
+const MOST_MEDIA: usize = 250;
+const BEFORE_MEDIA: usize = 10;
+
 #[derive(Debug, PartialEq)]
 pub enum Cut {
     /// Somebody is speaking.
@@ -66,6 +71,8 @@ struct Talk {
 pub struct Gate {
     /// The user holds a key, so all of it is for us: nothing is left out as noise.
     held: bool,
+    /// It is not a microphone, but what the computer plays.
+    media: bool,
     recent: VecDeque<f32>,
     measured: usize,
     room: f32,
@@ -103,6 +110,11 @@ impl Gate {
         Self { held: true, ..Self::default() }
     }
 
+    /// For what the computer plays.
+    pub fn media() -> Self {
+        Self { media: true, ..Self::default() }
+    }
+
     /// The next 40 ms.
     pub fn hear(&mut self, chunk: &[i16]) -> Vec<Cut> {
         let (loud, mut out) = (peak(chunk), vec![]);
@@ -116,14 +128,17 @@ impl Gate {
             self.room = match self.held {
                 true if all.len() < ROOM_KNOWN => 0.0,
                 true => all[all.len() / 10].min(all[all.len() - 1] * CLEARLY / 3.0),
+                // it may begin in the middle of a sentence
+                false if self.media && all.len() < ROOM_KNOWN => 0.0,
                 false => all[all.len() / 10],
             };
         }
         self.measured += 1;
+        let (long, most, before) = if self.media { (LONG_MEDIA, MOST_MEDIA, BEFORE_MEDIA) } else { (LONG, MOST, BEFORE) };
         let on = VOICE.max(3.0 * self.room);
         self.sound.extend(chunk);
         if self.talk.is_none() && loud < on {
-            self.keep(if self.held { BEFORE_HELD } else { BEFORE });
+            self.keep(if self.held { BEFORE_HELD } else { before });
             return out;
         }
         let t = self.talk.get_or_insert_default();
@@ -146,7 +161,7 @@ impl Gate {
         t.long += (t.voiced > 0) as usize;
         let (quiet, mute) = (t.quiet, t.mute);
         let spoken = t.voiced >= if self.held && mute < SHORT_HELD { WORDS_HELD } else { WORD };
-        let over = quiet >= if t.long > LONG { TRY } else { PAUSE } || t.voiced > 0 && mute >= PAUSE_NOISY || t.long >= MOST;
+        let over = quiet >= if t.long > long { TRY } else { PAUSE } || t.voiced > 0 && mute >= PAUSE_NOISY || t.long >= most;
         // whispering has no voice in it, and is meant for us all the same
         if over && self.held && !spoken {
             t.long = 0;
@@ -162,19 +177,20 @@ impl Gate {
             }
             self.talk = None;
             // nothing is written down twice
-            self.keep(mute.min(BEFORE));
+            self.keep(mute.min(before));
         } else if t.voiced == 0 && !self.held {
             // knocking and typing before the first word
-            self.keep(BEFORE + 1);
+            self.keep(before + 1);
         }
         out
     }
 
-    /// The key was let go: whatever has not been cut off yet is the last piece, if there is anything in it.
+    /// The key was let go, or the recording is over: whatever has not been cut off yet is the last piece, if there is anything in it.
     pub fn end(&mut self) -> Vec<Cut> {
         let (sound, talk) = (std::mem::take(&mut self.sound), self.talk.take());
         match talk {
             Some(t) if t.tried => vec![Cut::Stands],
+            Some(t) if self.media && t.voiced >= WORD => vec![Cut::Try(sound, t.mute), Cut::Stands],
             _ if self.held && crate::transcriber::speaks(&sound) => vec![Cut::Try(sound, 0), Cut::Stands],
             _ => vec![],
         }
@@ -300,6 +316,25 @@ pub mod tests {
             assert_eq!(names(&all), "");
         }
         assert_eq!(names(&{ let mut g = Gate::default(); let mut a = cuts(&mut g, &[noise(1.0, 20), speech(0.6)].concat()); a.extend(g.end()); a }), "b", "an open microphone was closed: nobody waits for the rest");
+    }
+
+    #[test]
+    fn what_the_computer_plays_is_cut_sooner_and_nothing_is_lost() {
+        let talk = |seconds: usize| [speech(0.2), noise(0.04, 5)].concat().repeat(seconds * 25 / 6);
+        // after five seconds a short gap is enough, and it never gets longer than ten
+        let sound = [noise(1.0, 5), talk(6), noise(0.2, 5), speech(1.0), noise(1.0, 5)].concat();
+        assert_eq!(names(&cuts(&mut Gate::media(), &sound)), "btsbts");
+        let all = cuts(&mut Gate::media(), &[noise(1.0, 5), talk(48), noise(1.0, 5)].concat());
+        let long: Vec<usize> = all.iter().filter_map(|c| if let Cut::Try(s, _) = c { Some(s.len()) } else { None }).collect();
+        assert!(long.iter().all(|l| *l <= (MOST_MEDIA + BEFORE_MEDIA + 1) * CHUNK), "{long:?}");
+        assert!((told(&all) - 48.56).abs() < 0.3, "{}", told(&all));
+        // it begins in the middle of a sentence and ends in another one
+        let mut g = Gate::media();
+        let mut all = cuts(&mut g, &talk(3));
+        assert_eq!(names(&all), "b");
+        all.extend(g.end());
+        assert!(names(&all) == "bts" && told(&all) > 2.8, "{} {}", names(&all), told(&all));
+        assert!(cuts(&mut Gate::media(), &noise(20.0, 3000)).is_empty(), "applause is nobody");
     }
 
     #[test]
