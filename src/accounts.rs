@@ -292,6 +292,10 @@ fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
         (PRECISE_CUSTOM, "on" | "off") => vec![(format!("provider.{}", used_as(cfg, Api::Custom)), "precise", (value == "on").to_string())],
         ("pointer", "fast" | "slow") => line("mouse", "speed", value),
         ("lang", "zh" | "en") => line("app", "language", value),
+        // whoever is chosen here gets to hear what the computer plays; "": nobody
+        ("captions", "") => line("captions", "by", ""),
+        ("captions", _) => line("captions", "by", Who::named(value)?.ear()?.name()),
+        ("lower", "on" | "off") => vec![("captions".into(), "lower_while_talking", (value == "on").to_string())],
         ("mic", _) => line("audio", "microphone", value),
         ("mode", "key" | "open") => vec![("hear".into(), "always", (value == "open").to_string())],
         ("key", _) if keys::to_hold(value).is_some() => line("hotkeys", "talk", value),
@@ -412,6 +416,7 @@ impl Accounts {
         };
         let hand = needs(&cfg.provider);
         let hears = ear(&cfg, has);
+        let hearers: Vec<&str> = [Who::DeepSeek, Who::Api, Who::Custom].into_iter().filter(|w| has.has(Side::Hear, *w)).map(Who::name).collect();
         let own = |side: Side, on: bool| own(&cfg, side, "").filter(|_| on).map_or(String::new(), |s| s.id);
         json!({
             "work": if has.has(Side::Work, hand) { hand.name() } else { "" },
@@ -422,6 +427,11 @@ impl Accounts {
             "lang": cfg.lang().name(),
             "rows": rows,
             "talk": {"mode": if cfg.always() { "open" } else { "key" }, "key": cfg.hotkeys.talk, "name": keys::pretty(&cfg.hotkeys.talk), "mic": mic, "mics": mics},
+            "captions": {
+                "by": cfg.captions_by().map_or("", |e| Who::of(e).name()),
+                "can": hearers,
+                "row": gives("lower", "lower", if cfg.captions.lower_while_talking { "on" } else { "off" }, [["off", "off"], ["on", "on"]]),
+            },
             "prefs": {"lines": memory::items(&self.preferences()), "most": memory::MOST, "log": Self::memory().is_ok_and(|m| m.any())},
         })
     }
@@ -975,6 +985,23 @@ mod tests {
         a.write(use_it(Who::DeepSeek)).unwrap();
         assert_eq!((page(Trouble::Key(Api::DeepSeek)), page(Trouble::Key(Api::OpenAi))), ("work", "hear"));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn who_hears_what_the_computer_plays_is_only_chosen_by_hand() {
+        let mut cfg = Config::delivered();
+        let lines = |id: &str, value: &str, cfg: &Config| chosen(id, value, cfg).unwrap();
+        assert_eq!(lines("captions", "api", &cfg), [("captions".into(), "by", "\"openai\"".into())]);
+        assert_eq!(lines("captions", "", &cfg), [("captions".into(), "by", "\"\"".into())]);
+        assert_eq!(lines("lower", "off", &cfg), [("captions".into(), "lower_while_talking", "false".into())]);
+        assert!(chosen("captions", "plan", &cfg).is_none() && chosen("captions", "me", &cfg).is_none(), "a plan does not pay for speech");
+        // another account for anything else changes nothing here
+        cfg.ear = None;
+        for who in [Who::DeepSeek, Who::Api, Who::Plan] {
+            for l in begun(&cfg, Side::Work, who, "", Has::default()).iter().chain(&put_on(Side::Hear, Some(who).filter(|w| w.ear().is_some()), "")) {
+                assert_ne!(l.0, "captions", "{who:?}: {l:?}");
+            }
+        }
     }
 
     #[test]

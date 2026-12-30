@@ -248,6 +248,9 @@ const WORDS = {
     speed: "响应速度", "more-plan": "快速更耗订阅额度", "more-api": "快速费用更高", "more-token": "快速消耗更多 token", "no-account": "订阅账户不支持快速模式", "no-project": "API 项目不支持快速模式", "no-now": "快速暂时不可用", normal: "普通", quick: "快速", precise: "精确点击", "about-precise": "点击经常不准时再开启。\n每次点击前会先放大确认位置，每次慢约 1 秒。", about: "说明", off: "关", on: "开", pointer: "鼠标移动速度", slow: "慢", fast: "快", language: "语言", prefs: "自定义指令", reset: "恢复默认", resetSure: "恢复默认设置？", restore: "恢复", restored: "已恢复", agent: "让 AI 帮你改", copied: "已复制",
     mic: "麦克风", mics: "系统默认", nomic: "没有麦克风", quiet: "没有声音", way: "说话方式", key: "按住说话", open: "持续聆听", hot: "快捷键", press: "按下想用的键", badkey: "这个键不能用",
     tryKey: (k) => ["按住 ", k, " 说话"], tryOpen: "说句话试试", add: "添加", drop: "删除", whole: "展开", done: "完成", left: (n) => `还能写 ${n} 字`, over: (n) => `超出 ${n} 字`, tooMuch: (n, most) => `共 ${n} 字，只用前 ${most} 字`, giveUp: "放弃这次修改？", giveUpYes: "放弃", clearPrefs: "清空自定义指令", clearLog: "清空使用记录", sureP: "清空自定义指令？", sureL: "清空使用记录？", clear: "清空",
+    captions: "字幕和转写", capWho: "由谁转写", capOff: "不使用", capMenu: "选好后，从小球或托盘图标的右键菜单打开。",
+    capAbout: ["打开后，电脑播放的人声会发给你选的服务，转成文字，按时长计费。", "这包括通话和会议里别人说的话。录别人的话之前，请先征得对方同意。", "转写的内容只用来显示和存成文件，不会当成给 SayHand 的指令。"],
+    lower: "说话时压低其他声音", "about-lower": "字幕打开期间，按住快捷键说话时，其他程序的声音会变小，松开后恢复。\n戴耳机时不会改变。变小多少由 Windows 的「声音 > 通信」设置决定。",
     // what can be added with one press: on the button, and as it is written down; … is for the user to fill in
     ideas: [["干活更积极", "干活更积极"], ["少说话", "少说话"], ["多等我确认", "多等我确认，动手前先问我"], ["主要教我怎么做", "主要教我怎么做，不要替我操作"], ["默认用…浏览器", "默认用 … 浏览器"]],
   },
@@ -260,6 +263,9 @@ const WORDS = {
     speed: "Response speed", "more-plan": "Fast uses more of your plan", "more-api": "Fast costs more", "more-token": "Fast uses more tokens", "no-account": "No fast mode on this plan", "no-project": "No fast mode in this project", "no-now": "Unavailable for now", normal: "Normal", quick: "Fast", precise: "Precise clicking", "about-precise": "Turn this on if clicks often miss.\nBefore every click the spot is enlarged and checked, which takes about 1 second more each time.", about: "More about this", off: "Off", on: "On", pointer: "Pointer speed", slow: "Slow", fast: "Fast", language: "Language", prefs: "Custom instructions", reset: "Restore defaults", resetSure: "Restore defaults?", restore: "Restore", restored: "Restored", agent: "Let your AI change it", copied: "Copied",
     mic: "Microphone", mics: "System default", nomic: "No microphone", quiet: "No sound", way: "How to talk", key: "Hold to talk", open: "Just talk", hot: "Shortcut", press: "Press a key", badkey: "This key can’t be used",
     tryKey: (k) => ["Hold ", k, " and talk"], tryOpen: "Just talk", add: "Add", drop: "Delete", whole: "Open", done: "Done", left: (n) => `${n} characters left`, over: (n) => `${n} characters too many`, tooMuch: (n, most) => `${n} characters, only the first ${most} are used`, giveUp: "Discard this change?", giveUpYes: "Discard", clearPrefs: "Clear custom instructions", clearLog: "Clear history", sureP: "Clear custom instructions?", sureL: "Clear history?", clear: "Clear",
+    captions: "Subtitles and transcripts", capWho: "Written down by", capOff: "Nobody", capMenu: "Then right-click the ball to turn them on.",
+    capAbout: ["While they are on, speech that this PC plays is sent to the service you choose, which writes it down and charges by the minute.", "That includes what others say in calls and meetings. Ask them first.", "The words are only shown and saved. SayHand never takes them for instructions."],
+    lower: "Quieter while I talk", "about-lower": "While subtitles are on and you hold the shortcut, other programs get quieter. They are as loud as before once you let go.\nNothing changes with headphones. Windows decides how much, see Sound > Communications.",
     ideas: [["Take more initiative", "Take more initiative"], ["Talk less", "Talk less"], ["Ask me first", "Ask me before you do anything"], ["Teach me", "Teach me how, do not do it for me"], ["Browser: …", "Use … as my browser"]],
   },
 };
@@ -290,6 +296,7 @@ const tell = (what, more) => host && host.postMessage({ do: what, ...more });
 // services: the user's own ones, [{ id, name, url, host, key: there is one, tail, work, hear: the model chosen there for each, "" none yet, full: { work, hear: what the service calls it, "" where its id says it all }, after: { work, hear: null: it does nothing there, or who takes over if it is deleted, { who, id }, who "": nobody } }]. service: { work, hear: the id of the one that is used, "" none of them }.
 // rows: the switches, [{ id, name, value, options: [[value, name], …] }], name and options are keys of WORDS or shown as they are; speed is that of GPT, with why: "", or why it is not fast although that was chosen: account, project, now; speed-deepseek and speed-custom are those of the others, one for all of the user's own services; precise-deepseek and precise-custom, on or off: every click is looked at once more before it is done.
 // page: the one to begin with, if there is one. talk: { mode: key | open, key: "f8", name: "F8", mic: "", mics: ["…"], looking: the microphones are still being looked for }. prefs: { lines: ["…"], most, log }: one of them may have several paragraphs; most is how long all of them together may be; log: there is something to clear.
+// captions: { by: who writes down what the computer plays (api, deepseek, custom), "": nobody has been chosen, can: [who could], row: the switch for the other sounds }.
 let state = null;
 // Where the user is. page: hello, first, hearing, mic, talk, ready, home, model, key, custom, service, login, prefs, pref: one of these alone. from: where "back" leads. id: the service that is being changed, "": a new one; up: where it was opened. side: work or hear, what is being chosen. tab: whose settings are open there.
 // was: the one that is open alone, as it stands in the list, null: a new one; text: as it is now; at: how far down the list was.
@@ -677,7 +684,23 @@ const langs = () => ({ id: "lang", name: "language", value: state.lang, options:
 // Where the ball is on each page: how large, how far down its middle. 0: not there.
 const BALL = { hello: [264, 226], first: [128, 112], hearing: [128, 112], login: [172, 200], mic: [172, 142], talk: [104, 100], ready: [264, 226], home: [108, 78] };
 
+// Who writes down what the computer plays. The user agrees to it by choosing somebody here, so it says above what that means.
+const ear = (who) => (who === "custom" ? acc("hear", who)?.name || w("custom") : NAMES[who]);
+
 const PAGES = {
+  captions: () => {
+    const c = state.captions, pick = (who) => { c.by = who; choose("captions", who, "", "cap-" + who); };
+    return [
+      el("h1", {}, w("captions")),
+      w("capAbout").map((p) => el("p", { style: "margin:10px 0 0;line-height:1.55" }, p)),
+      el("h2", { style: "margin:22px 0 8px;font-size:14px" }, w("capWho")),
+      el("div", { class: "rows close", role: "group", "aria-label": w("capWho") }, [...c.can, ""].map((who) => el("button", { class: "row" + chosen("cap-" + who), id: "cap-" + who, "aria-pressed": String(who === c.by), onclick: () => pick(who) }, el("span", { class: "fill", style: "flex:1" }, who ? ear(who) : w("capOff")), who === c.by && icon("on")))),
+      el("p", { style: "margin:10px 0 18px;line-height:1.55", class: "tiny" }, w("capMenu")),
+      el("div", { class: "rows close" }, explained(c.row)),
+      privacy(),
+    ];
+  },
+
   hello: () => [
     space(330),
     el("h1", { class: "center" }, "SayHand"),
@@ -728,12 +751,13 @@ const PAGES = {
   home: () => {
     const deaf = !state.hear, speaks = (row) => { if (deaf) { row.classList.add("dim"); row.inert = true; } return row; };
     return [
-      space(90),
+      space(86),
       el("div", { class: "said", role: "status" }, view.said && el("span", {}, view.said)),
       el("div", { class: "cards", style: "margin:2px 0 14px" }, ["work", "hear"].map((side) =>
         el("button", { class: "card" + (state[side] ? "" : " miss"), id: side, onclick: () => open(side) }, el("span", { class: "top" }, w(side), icon(side)), el("b", { class: big(side).length > 14 && "long" }, big(side)), el("small", {}, small(side) || "\u00a0")))),
       el("div", { class: "rows close" },
         speaks(choice(ways())), speaks(hotkey()), speaks(micRow()), state.rows.filter((r) => r.id === "pointer").map((r) => choice(r)),
+        el("button", { class: "row", id: "captions", onclick: () => move({ page: "captions" }) }, el("span", {}, w("captions")), el("span", { class: "note" }, state.captions.by && ear(state.captions.by)), icon("more")),
         state.prefs && el("button", { class: "row", id: "prefs", onclick: () => move({ page: "prefs" }) }, el("span", {}, w("prefs")), el("span", { class: "note" }, state.prefs.lines.length || ""), icon("more")),
         el("div", { class: "row" }, el("span", { class: "fill", style: "flex:1" }, w("language")), seg(langs()))),
       el("div", { class: "foot" }, sure("reset", "resetSure", "restore", () => { tell("reset"); say(w("restored")); }) || [text(w("reset"), () => move({ sure: "reset" }), { id: "reset" }), el("span", { style: "flex:1" }), text(w("agent"), () => { tell("agent"); say(w("copied")); }, { id: "agent" })]),
@@ -881,7 +905,7 @@ const PAGES = {
   },
 };
 
-const BACK = { first: () => "hello", hearing: () => (view.setup ? "hello" : "home"), mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => (state.hear ? "talk" : "hearing"), model: () => "home", prefs: () => "home", pref: () => "prefs", key: () => view.from, custom: () => view.from, service: () => view.up, login: () => view.from };
+const BACK = { captions: () => "home", first: () => "hello", hearing: () => (view.setup ? "hello" : "home"), mic: () => (any() ? "hello" : "first"), talk: () => "mic", ready: () => (state.hear ? "talk" : "hearing"), model: () => "home", prefs: () => "home", pref: () => "prefs", key: () => view.from, custom: () => view.from, service: () => view.up, login: () => view.from };
 const SKIP = { first: "mic", mic: "talk", talk: "ready" };
 
 // The first start is over: the ball goes to its place at the top of the screen, and the program takes over from there.
@@ -1064,6 +1088,7 @@ const SAYS = {
     const start = !state;
     learn(m.state);
     if (start && state.page === "speak" && any()) return move({ page: "home", pick: true });
+    if (start && state.page === "captions" && any()) return move({ page: "captions" });
     if (start && (state.page === "work" || state.page === "hear") && any()) return open(state.page);
     if (start) return move(state.first ? { page: "hello", setup: true } : { page: any() ? "home" : "first", setup: !any() });
     // it was deleted: back to the others, and without any others to whoever has taken over
@@ -1111,7 +1136,7 @@ const SAYS = {
   },
   level: (m) => state && level(m.v),
   // the window was open already, and something wants to show this page
-  go: (m) => state && !view.setup && move(m.page === "speak" ? { page: "home", pick: true } : { page: "model", side: m.page === "hear" ? "hear" : "work", tab: tabOf(m.page === "hear" ? "hear" : "work") }),
+  go: (m) => state && !view.setup && move(m.page === "captions" ? { page: "captions" } : m.page === "speak" ? { page: "home", pick: true } : { page: "model", side: m.page === "hear" ? "hear" : "work", tab: tabOf(m.page === "hear" ? "hear" : "work") }),
   // key: what was pressed, name: how it is shown; without them it was a key that cannot be used. stop: the user wants none
   key(m) {
     if (!view.grab) return;

@@ -67,7 +67,7 @@ pub fn is_open() -> bool {
 /// The one that is open; 0: none, -1: it is just being made.
 static OPEN: AtomicIsize = AtomicIsize::new(0);
 
-/// The page that is wanted: "work", "hear", "speak", or "" for the first one.
+/// The page that is wanted: "work", "hear", "speak", "captions", or "" for the first one.
 static WANTED: Mutex<&str> = Mutex::new("");
 
 /// Show it, or bring it to the front.
