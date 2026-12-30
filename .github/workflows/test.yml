@@ -28,4 +28,8 @@ jobs:
       - run: cargo +stable test --locked --no-run
       # a runner has no loudspeakers, so nothing is recorded here
       - run: "cargo +stable test --locked captions::"
-      - run: cargo +stable test --locked
+      - run: "cargo +stable test --locked -- --skip agent::"
+        if: ${{ !cancelled() }}
+      # these measure time, and several at once are too much for a runner
+      - run: "cargo +stable test --locked agent:: -- --test-threads=1"
+        if: ${{ !cancelled() }}
