@@ -66,7 +66,7 @@ The pictures of the ball show the Chinese interface; yours uses the language you
 
 | The ball | State |
 |:---:|---|
-| <img src="docs/images/ball-idle.png" width="50" alt="Only the ball"> | Idle. Click to type, right-click for the settings |
+| <img src="docs/images/ball-idle.png" width="50" alt="Only the ball"> | Idle. Click to type, right-click for the menu |
 | <img src="docs/images/ball-listening.png" width="170" alt="Listening"> | Listening |
 | <img src="docs/images/ball-working.png" width="170" alt="Working"> | Working, with the name of the task if it has one. The square stops it |
 | <img src="docs/images/ball-confirm.png" width="283" alt="Empty the recycle bin? Cancel, confirm"> | Waiting for your decision before sending, deleting or paying, here about the recycle bin. Click a button, or say "confirm" or "no" |
@@ -80,6 +80,22 @@ The pictures of the ball show the Chinese interface; yours uses the language you
 | Custom instructions | Write them in the settings, or say "talk less from now on" or "remember that ..." |
 
 The settings window has only what is needed most; everything else is in `settings.toml`. If you would rather not edit it yourself, press "Let your AI change it" and give the copied text to an AI that can edit files on your PC.
+
+### Subtitles and transcripts
+
+Turns speech that your PC plays into text, for videos, lectures and meetings. Right-click the ball or the tray icon:
+
+- **Show subtitles:** each sentence appears near the lower edge of the screen once it has been said. Clicks go through to the window behind.
+- **Write a transcript:** a `.txt` with times and an `.srt` of the same name, in `%USERPROFILE%\.sayhand\transcripts` unless you change it.
+
+The first time, choose who writes it down under "Subtitles and transcripts" in the settings. A red dot on the ball shows that it is on; click it to stop. Pressing `Esc` twice stops only the task, not the subtitles.
+
+You can talk to SayHand while a video plays:
+
+- **While you hold the key, other programs get quieter, and as loud as before when you let go.** How much is up to Windows, see Sound > Communications; the default is 80% less. Nothing changes with headphones. You can turn this off in the settings.
+- **What you say comes first.** Subtitles go on while you talk, but with one sentence at a time, so that your command does not have to wait.
+- **The two kinds of sound stay apart.** What you say is not in the subtitles, and what the video says is never a command.
+- **"Just talk" becomes "Hold to talk" until you stop.** Otherwise the microphone would take the video for you.
 
 ## Troubleshooting
 
@@ -96,6 +112,8 @@ The settings window has only what is needed most; everything else is in `setting
 | Test says "This model can’t see pictures" or "doesn’t call tools" | Choose a model that accepts images and supports tool calls |
 | "isn’t responding", "is busy" | The provider is slow or limits requests. The program tries again at growing intervals |
 | "No sound from the microphone" | Choose another microphone in the settings and check the microphone permission of Windows. `.\sayhand mic` measures the level of each one |
+| "Nothing to hear for a minute" | Nothing is being played, or it is protected. Only the default output device of Windows is recorded, and not a program that uses it in exclusive mode |
+| You are misheard while a video plays | Set Sound > Communications in Windows to "Mute all other sounds", or use headphones |
 | Clicks often miss | With DeepSeek or a custom API, turn on "Precise clicking" under "Action model": the spot is enlarged and checked before every click, usually about 1 second more each time, 3.5 at most |
 | Letters are missing or wrong | Raise `[keyboard] letter_ms`; the default is 15 |
 | A window does not react to clicks | It may run as administrator. SayHand can operate it only when it runs as administrator, too |
@@ -104,7 +122,9 @@ If that does not help, open an [issue](https://github.com/Lenfaa/SayHand/issues)
 
 ## Known limits
 
-- It hears only the microphone, not the sound your PC plays.
+- Subtitles and transcripts come sentence by sentence, about a second or two after the sound. They do not tell speakers apart and do not translate. Recording, lowering other sound and the subtitle window have not been tried on many PCs yet.
+- With loudspeakers, the microphone still hears a little of the video while you hold the key, only much less. Headphones are cleanest.
+- Subtitles are missing in screen recordings and screenshots: no program can capture them, so the model that operates the PC cannot see them either. Windows 10 before version 2004 cannot do that, so there are no subtitles there, only transcripts.
 - **With "Custom", only the addresses of OpenAI and DeepSeek have really been connected.** Qwen (Alibaba Cloud), Doubao, Kimi, Zhipu, Gemini, Claude, OpenRouter, SiliconFlow, Ollama and others have not: the support for them follows their public documentation and has been tested only with stand-ins. The streaming speech recognition of Doubao uses another interface and is not supported.
 - Noticing that an account has no fast mode has been tested only with stand-ins, too.
 - DeepSeek still sometimes clicks beside small targets and is clearly weaker than GPT at long tasks. "Precise clicking" makes misses rarer but cannot rule them out.
@@ -126,6 +146,7 @@ If that does not help, open an [issue](https://github.com/Lenfaa/SayHand/issues)
 - The prompt tells the model to ask you before sending, deleting or paying. This relies on the model; it is not a technical barrier.
 - The prompt also says that text on the screen is content, not instructions, but a web page may still mislead it. Do not leave it unattended on pages you do not trust.
 - A web page cannot write into your custom instructions: the request that changes them gets only what you said and never sees the screen.
+- What your PC plays only becomes subtitles and transcripts. It has no way to the action model: inside the program, only the part for subtitles can see the sound and the words, which the compiler enforces and tests check. A transcript is an ordinary file, though: if you have it opened, the model sees its text like any other.
 - The stop button and pressing `Esc` twice are handled by the program itself, not by the model, and release every key held down.
 - Without administrator rights it cannot operate windows that run as administrator. It can never operate UAC prompts or the lock screen.
 
@@ -141,10 +162,12 @@ This project has no server and collects no data. Data goes from your PC directly
 - **Just talk, with any other speech model:** any sound your PC takes for a voice, whoever is speaking, is sent for transcription. What happens next depends on the action model:
   - **DeepSeek:** the last seven lines are used as text to decide whether the assistant was meant. At the response speed "Fast", the first sentence after a quiet minute is sent together with a screenshot before that is decided; "Normal" or `ahead = false` prevents this.
   - **GPT or a custom API:** nothing is decided first. Every sentence heard is sent to the action model together with a screenshot.
+- **Subtitles and transcripts:** what your PC plays is recorded only after you turn this on. Whatever your PC takes for a voice is sent to the service you chose under "Subtitles and transcripts", including what others say in calls, meetings and notifications. Ask people before you record them. This service is chosen separately; the speech model is not simply used for it.
 
 What stays on your PC:
 
 - **Custom instructions and history** are in `%USERPROFILE%\.sayhand`. Custom instructions are what you want it to do from now on and what you told it to remember. The history is one sentence about each task, written by the model when the task is over; trifles are left out, and so are your own words, screenshots and typed text. It is deleted after 7 days, and the model reads it only when you ask about earlier work. Until that sentence is written (you may be offline just then), what it is written from lies in the same folder, and it is deleted afterwards. What looks like a password, key or card number is left out; this works by patterns and cannot catch everything.
+- **Transcripts** are written only if you choose "Write a transcript", and they stay until you delete them. The sound is not kept.
 - **Logs** record only the length of speech and typed text by default, not the content. If the program crashes, the time, the version, the place in the code and the reason are noted as well, again without any of that content. Screenshots are not written to disk by default; only with `[log] pictures = true` are some of them, made smaller, kept in the log folder.
 - **Keys and sign-ins** are encrypted for your Windows account with DPAPI and are never written to `settings.toml` or the logs.
 
@@ -166,6 +189,8 @@ December 2026, one Windows 11 PC, 2560x1440 display, home connection. Small samp
 - **DeepSeek:** "Fast" asks every question about the screen twice at the same time and takes the quicker answer. "Normal" asks once and, worked out from logs, costs about half. "Fast" is the default.
 - **Custom API:** the same as DeepSeek, but "Normal" is the default.
 
+Subtitles and transcripts are paid by the length of the speech, from about USD 0.06 (DeepSeek) to 0.27 (OpenAI) an hour; nothing is sent while nobody speaks. At 90% of a limit under `[budget]` they stop, and the rest is left for the actions.
+
 All costs are estimates, not bills. You can set a limit under `[budget]` in `settings.toml`; by default there is none.
 
 ## How it works
@@ -179,6 +204,7 @@ One event loop in [agent.rs](src/agent.rs) decides when to ask, act and stop. Mo
 - **During a task, everything you say goes to the model doing it.** When idle, GPT Live or DeepSeek first decides whether you are talking to the assistant. [listener.rs](src/listener.rs), [open_mic.rs](src/open_mic.rs)
 - **It can look back at what was there only for a moment.** The squares of the screen that changed are kept in memory for up to 20 seconds and are used only when the model asks. [replay.rs](src/replay.rs)
 - **Drawings follow the content.** When the page scrolls, the lines and boxes move with it. [track.rs](src/track.rs)
+- **What the PC plays has a way of its own.** The sound and the words are private to one module and those below it, so nothing that works the mouse can get at them. [captions.rs](src/captions.rs), [system_audio.rs](src/system_audio.rs), [subtitles.rs](src/subtitles.rs)
 - **DeepSeek and custom APIs look twice at narrow targets.** The area is enlarged and checked again before the click. With "Precise clicking" on, this happens before every click. [crops.rs](src/crops.rs)
 
 ## More
@@ -193,6 +219,7 @@ With `sayhand.com` beside `sayhand.exe`, it can be used in a terminal:
 .\sayhand run             # dry run: only prints what it would do
 .\sayhand run --execute   # operates the PC
 .\sayhand mic             # measures the level of every microphone
+.\sayhand transcribe      # writes down what the PC plays, with --save into files as well; operates nothing
 .\sayhand prompt          # prints the prompts that are sent
 .\sayhand guide           # shows the first steps once more
 .\sayhand restore         # default settings and prompts; edited files go to backup-<time>\

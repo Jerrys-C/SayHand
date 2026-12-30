@@ -37,6 +37,8 @@ If something is broken: "Restore defaults" in the settings window. The files as 
 | Do not record what I did with it | `[memory] keep_days = 0` |
 | Lines are broken when it draws | raise `[mouse] stroke_ms` |
 | The pointer should move a little faster or slower | `[mouse] fast_ms` or `slow_ms` |
+| More subtitles at a time | raise `[captions] lines` |
+| Transcripts in another folder | `[captions] folder` |
 | Letters are lost or mixed up when it types | raise `[keyboard] letter_ms` |
 | It often clicks beside things | Turn on "Precise clicking" in the settings window; each click takes about 1 s longer |
 | It only misses small icons | `[provider.deepseek] second_look_times = 3`, which costs a little more |
@@ -147,6 +149,17 @@ When it starts to act. "Just talk" means: only with `[hear] always = true`.
 - `languages` (`["zh", "en"]`): the languages that are spoken. `[]`: detect.
 - `keywords` (`[]`): names to spell correctly, such as `["DaVinci Resolve"]`.
 - `usd_per_hour`: only to estimate the cost.
+
+### [captions]
+
+Subtitles and transcripts of what the PC plays. The words are never sent to the action model.
+
+- `by` (`""`): who writes it down, `openai`, `deepseek` or `custom`, as in `[hear] by`. `""`: nobody has been chosen, and you are asked before anything is recorded. To write a name here is to agree that speech the PC plays is sent there.
+- `folder` (`""`): where transcripts go. `""` is `%USERPROFILE%\.sayhand\transcripts`.
+- `max_hours` (3.0): stop by itself after so many hours, 0 to 24. 0 is never.
+- `lines` (2): so many sentences at a time on the screen, 1 to 5.
+- `pause_mic` (true): with "Just talk", hold the key to talk while this is on. With false, speech from the loudspeakers may be taken for a command.
+- `lower_while_talking` (true): while you hold the key and subtitles are on, other programs are lowered. How much is up to Windows, see Sound > Communications.
 
 ### [mouse]
 
