@@ -84,7 +84,7 @@ pub fn at_rate(sound: &[i16], rate: u32) -> Vec<i16> {
 }
 
 /// Turns interleaved samples into finished chunks.
-struct Chunker {
+pub(crate) struct Chunker {
     rs: Option<Resampler>,
     channels: usize,
     mono: Vec<f32>,
@@ -92,11 +92,11 @@ struct Chunker {
 }
 
 impl Chunker {
-    fn new(rate: u32, channels: usize) -> Self {
+    pub(crate) fn new(rate: u32, channels: usize) -> Self {
         Self { rs: (rate != RATE).then(|| Resampler::new(rate, RATE)), channels, mono: vec![], ready: vec![] }
     }
 
-    fn feed(&mut self, data: impl Iterator<Item = f32>, mut out: impl FnMut(Vec<i16>)) {
+    pub(crate) fn feed(&mut self, data: impl Iterator<Item = f32>, mut out: impl FnMut(Vec<i16>)) {
         let (mut acc, mut n) = (0.0, 0);
         self.mono.clear();
         for v in data {
@@ -221,30 +221,35 @@ pub fn find_mic(want: &str) -> Result<(cpal::Device, MicInfo)> {
     all.into_iter().find(|m| m.1.name.to_lowercase().contains(&want.to_lowercase())).with_context(|| format!("未找到名称包含“{want}”的麦克风，可用：{names}"))
 }
 
-fn build<T: cpal::SizedSample>(dev: &cpal::Device, cfg: cpal::StreamConfig, tx: Sender<Raw>) -> Result<cpal::Stream>
-where
-    f32: cpal::FromSample<T>,
-{
-    let tx2 = tx.clone();
-    let data = move |d: &[T], _: &cpal::InputCallbackInfo| drop(tx.send(Raw::Data(d.iter().map(|&v| cpal::Sample::to_sample(v)).collect())));
-    Ok(dev.build_input_stream(cfg, data, move |e| drop(tx2.send(Raw::Err(e))), None)?)
-}
-
-fn open(dev: &cpal::Device, tx: Sender<Raw>) -> Result<cpal::Stream> {
+/// A stream that hands over what it hears, and when that was captured. Of an output device it hears what the computer plays: cpal 0.18 opens a
+/// loopback by itself then. From 0.19 on it will not (`build_loopback_stream` takes over), so Cargo.toml holds on to the version, and this is the
+/// only place that has to change.
+pub(crate) fn stream(dev: &cpal::Device, cfg: &cpal::SupportedStreamConfig, data: impl FnMut(Vec<f32>, cpal::InputStreamTimestamp) + Send + 'static, err: impl FnMut(cpal::Error) + Send + 'static) -> Result<cpal::Stream> {
     use cpal::SampleFormat as F;
-    let cfg = mic_info(dev)?.1;
+    fn build<T: cpal::SizedSample>(dev: &cpal::Device, cfg: cpal::StreamConfig, mut data: impl FnMut(Vec<f32>, cpal::InputStreamTimestamp) + Send + 'static, err: impl FnMut(cpal::Error) + Send + 'static) -> Result<cpal::Stream>
+    where
+        f32: cpal::FromSample<T>,
+    {
+        let data = move |d: &[T], i: &cpal::InputCallbackInfo| data(d.iter().map(|&v| cpal::Sample::to_sample(v)).collect(), i.timestamp());
+        Ok(dev.build_input_stream(cfg, data, err, None)?)
+    }
     let c = cfg.config();
     let st = match cfg.sample_format() {
-        F::F32 => build::<f32>(dev, c, tx),
-        F::F64 => build::<f64>(dev, c, tx),
-        F::I32 => build::<i32>(dev, c, tx),
-        F::I24 => build::<cpal::I24>(dev, c, tx),
-        F::I16 => build::<i16>(dev, c, tx),
-        F::U8 => build::<u8>(dev, c, tx),
-        f => bail!("不支持的麦克风格式 {f}"),
+        F::F32 => build::<f32>(dev, c, data, err),
+        F::F64 => build::<f64>(dev, c, data, err),
+        F::I32 => build::<i32>(dev, c, data, err),
+        F::I24 => build::<cpal::I24>(dev, c, data, err),
+        F::I16 => build::<i16>(dev, c, data, err),
+        F::U8 => build::<u8>(dev, c, data, err),
+        f => bail!("不支持的声音格式 {f}"),
     }?;
     st.play()?;
     Ok(st)
+}
+
+fn open(dev: &cpal::Device, tx: Sender<Raw>) -> Result<cpal::Stream> {
+    let (cfg, tx2) = (mic_info(dev)?.1, tx.clone());
+    stream(dev, &cfg, move |d, _| drop(tx.send(Raw::Data(d))), move |e| drop(tx2.send(Raw::Err(e))))
 }
 
 /// A microphone that delivers nothing for this long is opened again.
