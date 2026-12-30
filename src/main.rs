@@ -13,6 +13,7 @@ mod audio;
 mod auth;
 mod ball;
 mod bench;
+mod captions;
 mod capture;
 mod chatgpt;
 mod chord;
@@ -87,6 +88,7 @@ const HELP: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"
   restore          恢复默认设置和提示词，当前文件移到 backup-<时间>/
   prompt           输出发给模型的提示词和工具定义
   mic              测量各麦克风的音量，不保存、不联网
+  transcribe       把电脑播放的声音转成文字，直到按 Ctrl+C；不操作电脑
   cursor           演示光标叠加层
   annotate-demo    演示屏幕标注；--png <目录> 输出为图片
   bench <targets.json> <图片目录> [--limit <n>]    测量点击命中率和延迟，产生费用
@@ -100,6 +102,13 @@ run 的选项：
   --execute            执行鼠标键盘操作
   --start              启动后立即开始会话
   --mic <名称>         麦克风名称的一部分
+
+transcribe 的选项：
+  --by <名称>          由谁转写：openai | deepseek | custom，默认按 [captions] by
+  --save               同时写入 .txt 和 .srt
+  --folder <目录>      写到这里，默认按 [captions] folder
+  --once <秒>          最长运行时间
+  --wav <文件>         用 PCM16 WAV 代替电脑播放的声音
 
 测试选项（不能与 --execute 同用）：
   --sim <文件>         用模拟桌面代替真实屏幕，如 testdata/sim/sim.json
@@ -318,6 +327,86 @@ async fn hearing(cfg: &config::Config, http: &reqwest::Client) -> Result<Hearing
             None
         }
     }))
+}
+
+/// Somebody who writes down whole sentences, for what the computer plays. It is one of its own: the one for the microphone takes one sentence
+/// after the other, so the user would have to wait for the video.
+async fn writer(cfg: &config::Config, ear: config::Ear, http: &reqwest::Client) -> Result<transcriber::Transcriber> {
+    let mut to = cfg.transcriber_of(ear).map_err(anyhow::Error::msg)?;
+    // four times the price, and a session ends after an hour
+    to.streaming_model.clear();
+    if to.api == config::Api::Custom {
+        let key = cfg.key(&to.key_env).unwrap_or_else(|_| key::Key::none());
+        let own = own_ears(&to, &key, http).await?;
+        return Ok(transcriber::Transcriber::new(to, key)?.by(Some(own)));
+    }
+    let key = cfg.key(&to.key_env)?;
+    transcriber::Transcriber::new(to, key)
+}
+
+/// Where transcripts go.
+fn transcripts(cfg: &config::Config) -> Result<PathBuf> {
+    match cfg.captions.folder.trim() {
+        "" => Ok(key::Safe::usual().context("USERPROFILE?")?.folder().join("transcripts")),
+        f => Ok(PathBuf::from(f)),
+    }
+}
+
+/// What is said in what the computer plays, in the terminal. There is no agent here at all.
+async fn transcribe(cfg: config::Config, mut args: Args) -> Result<()> {
+    use captions::{Captions, End, How, News, Show, Source};
+    let by = args.value("--by")?;
+    let (save, folder) = (args.flag("--save"), args.value("--folder")?);
+    let once = args.value("--once")?.map(|s| s.parse::<u64>()).transpose()?.map(Duration::from_secs);
+    let source = args.value("--wav")?.map_or(Source::Speakers, |w| Source::Wav(w.into()));
+    args.done()?;
+    let ear = match &by {
+        Some(b) => config::Ear::named(b).context("--by 可用：openai、deepseek、custom")?,
+        None => cfg.captions_by().context("还没有选择由谁转写：加上 --by openai、deepseek 或 custom，或在 settings.toml 的 [captions] 里设置 by")?,
+    };
+    let folder = if save || folder.is_some() { Some(folder.map_or_else(|| transcripts(&cfg), |f| Ok(f.into()))?) } else { None };
+    let log = log::Log::start(&cfg.log)?;
+    let ledger = ledger::Ledger::open(&PathBuf::from(&cfg.log.dir).join("costs.jsonl"), cfg.budget.clone(), cfg.provider.price.clone())?;
+    let by = writer(&cfg, ear, &vision::client()?).await?;
+    println!("电脑播放的人声会发给 {} 转写，包括通话、会议和通知里的声音；录别人的话之前请先征得同意", by.name());
+    let most = Some(cfg.captions.max_hours).filter(|h| *h > 0.0).map(|h| Duration::from_secs_f64(h * 3600.0));
+    let (tx, mut news) = tokio::sync::mpsc::unbounded_channel();
+    let how = How { source, show: Show::Terminal, folder, most: once.or(most) };
+    let captions = Captions::start(how, by, ledger.clone(), log, move |n| drop(tx.send(n)))?;
+    if let Some(f) = &captions.file {
+        println!("写入：{}，同名的 .srt 是字幕", f.display());
+    }
+    println!("按 Ctrl+C 停止");
+    let mut stopping = false;
+    loop {
+        let n = tokio::select! {
+            n = news.recv() => n.context("转写已停止")?,
+            _ = tokio::signal::ctrl_c() => {
+                // who asks twice does not want to wait for them
+                if std::mem::replace(&mut stopping, true) {
+                    return Ok(());
+                }
+                say!("正在完成最后几句");
+                captions.stop();
+                continue;
+            }
+        };
+        match n {
+            News::Listens(name) => say!("正在听：{name}"),
+            News::Lost(why) => say!("！扬声器断开，正在重新连接：{why}"),
+            News::Nothing => say!("！一分钟没有录到声音：可能没有在播放、播放的是受保护的内容，或声音走了别的设备"),
+            News::Interrupted(true) => say!("！转写服务没有回应，恢复后会补上"),
+            News::Interrupted(false) => say!("转写服务已恢复"),
+            News::NotWritten(why) => say!("！文件写不进去，只在这里显示：{why}"),
+            News::Over(End::Trouble(x)) => bail!("已停止：{}", x.text()),
+            News::Over(End::NotWritten) => bail!("已停止：文件写不进去"),
+            News::Over(End::Crashed) => bail!("转写部分出错，已停止"),
+            News::Over(end) => {
+                say!("{}，费用约 {:.4} 美元", if end == End::Long { "已到时间上限，停止" } else { "已停止" }, ledger.spent().0);
+                return Ok(());
+            }
+        }
+    }
 }
 
 fn check(cfg: &config::Config) -> Result<()> {
@@ -702,6 +791,7 @@ async fn command(mut args: Args) -> Result<()> {
         "models" => models(&chatgpt::Plan::open()?, &cfg).await,
         "check" => check(&cfg),
         "mic" => mic(&cfg),
+        "transcribe" => transcribe(cfg, args).await,
         "cursor" => cursor(&cfg),
         "annotate-demo" => {
             let png = args.value("--png")?;

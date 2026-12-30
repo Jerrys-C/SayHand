@@ -1,0 +1,441 @@
+//! Writes down what is said in what the computer plays: as subtitles, into a file, or both. The user begins and ends it, nobody else can.
+//!
+//! Nothing of it gets to whoever works the mouse and the keyboard, or a video could give orders. That is how it is built, not a promise: what is
+//! played and what was said in it can only be seen in this module and in the ones below it, and all that comes out of here is `News`, which has
+//! no words of anybody in it. What it shows on the screen is left out of the pictures the model gets.
+//!
+//! While the user talks to us, this goes on but makes room: one question at a time goes to the service, so that their own words are not held up,
+//! and what is left of the budget for the end of it belongs to the work.
+#[path = "system_audio.rs"]
+mod system_audio;
+#[path = "transcript.rs"]
+mod transcript;
+
+use crate::ledger::Ledger;
+use crate::level_meter::SILENT;
+use crate::log::Log;
+use crate::transcriber::Transcriber;
+use crate::trouble::Trouble;
+use crate::voice::{Cut, Gate, LENGTH};
+use crate::{audio, ui};
+use anyhow::Result;
+use serde_json::json;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use system_audio::{Heard, Loopback, length};
+use tokio::sync::{mpsc, watch};
+use transcript::Files;
+
+pub use system_audio::Source;
+
+/// So many questions at a time, and while the user is talking to us.
+const AT_ONCE: usize = 3;
+const MAKES_ROOM: usize = 1;
+/// From this share of a limit on the rest of it is for the work.
+const SHARE: f64 = 0.9;
+/// So much sound may wait to be written down. Subtitles that come later than that are of no use; a file is.
+const KEEP_SHOWN: Duration = Duration::from_secs(30);
+const KEEP_WRITTEN: Duration = Duration::from_secs(300);
+/// A service that does not answer is left alone for so long, and then for twice as long, up to the second one.
+const PAUSE: Duration = Duration::from_secs(2);
+const PAUSE_MOST: Duration = Duration::from_secs(30);
+/// When it is over, what is on its way still gets so much time.
+const LAST: Duration = Duration::from_secs(20);
+const LAST_SHOWN: Duration = Duration::from_secs(3);
+/// If nothing at all was to be heard for so long, the user should know.
+const NOTHING: Duration = Duration::from_secs(60);
+
+/// Why there are no words for something that was said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gap {
+    /// The service could not be reached for longer than the sound was kept.
+    Offline,
+    /// It answers more slowly than people speak.
+    TooSlow,
+    /// It answers, and does not want this.
+    Refused,
+}
+
+/// What was said between two pauses. The times are counted from the beginning.
+#[derive(Clone, Debug, PartialEq)]
+struct Line {
+    from: Duration,
+    to: Duration,
+    text: Result<String, Gap>,
+}
+
+/// Where the words are to be seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Show {
+    Terminal,
+    Nowhere,
+}
+
+pub struct How {
+    pub source: Source,
+    pub show: Show,
+    /// Write them into two new files in this folder.
+    pub folder: Option<PathBuf>,
+    /// It ends by itself after so long.
+    pub most: Option<Duration>,
+}
+
+/// Why it is over.
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    /// The user wanted it to be.
+    Asked,
+    /// The recording that was played instead has ended.
+    Played,
+    /// It has gone on for as long as it may.
+    Long,
+    /// Its files cannot be written any more, and nobody would see the words anywhere else.
+    NotWritten,
+    /// Somebody has to do something about it first: a key, money, the limit the user has set.
+    Trouble(Trouble),
+    Crashed,
+}
+
+/// All that anybody outside gets to know. There is not a word in it of what was said.
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    /// This device is listened to from now on.
+    Listens(String),
+    /// It is gone. It is looked for again.
+    Lost(String),
+    /// Nothing was to be heard since the beginning.
+    Nothing,
+    /// The service does not answer; or it does again.
+    Interrupted(bool),
+    /// The files cannot be written any more, the rest goes on.
+    NotWritten(String),
+    Over(End),
+}
+
+/// It goes on as long as this exists.
+pub struct Captions {
+    stop: watch::Sender<bool>,
+    talking: watch::Sender<bool>,
+    /// The file to read, if there is one.
+    pub file: Option<PathBuf>,
+}
+
+impl Captions {
+    /// An error means that it has not begun. `by`: one of its own, for the one that writes down what the user says does so in turn.
+    pub fn start(how: How, by: Transcriber, ledger: Ledger, log: Log, news: impl Fn(News) + Send + Sync + 'static) -> Result<Self> {
+        let t0 = Instant::now();
+        // what cannot work is known before anybody is listened to
+        let (files, file) = how.folder.as_deref().map(Files::create).transpose()?.unzip();
+        let (loopback, sound) = system_audio::start(&how.source, t0).inspect_err(|_| {
+            // nobody needs empty ones
+            for f in file.iter().flat_map(|f| [f.clone(), f.with_extension("srt")]) {
+                let _ = std::fs::remove_file(f);
+            }
+        })?;
+        let ((stop, stopped), (talking, talks)) = (watch::channel(false), watch::channel(false));
+        log.ev("captions", json!({"by": by.name(), "files": files.is_some(), "shown": how.show != Show::Nowhere}));
+        let keep = if files.is_some() { KEEP_WRITTEN } else { KEEP_SHOWN };
+        let news = Arc::new(news);
+        let desk = Desk { by: Arc::new(by), ledger, log: log.clone(), news: news.clone(), show: how.show, files, keep, most: how.most, t0, pieces: VecDeque::new(), number: 0, flying: 0, again: PAUSE, until: None, gap: None, written: 0, gaps: 0, loud: false, told: false, lost: false };
+        let work = tokio::spawn(desk.work(sound, loopback, stopped, talks));
+        tokio::spawn(async move {
+            // whatever happens in there, only this comes to an end
+            let end = work.await.unwrap_or(End::Crashed);
+            log.ev("captions_over", json!({"why": format!("{end:?}"), "s": t0.elapsed().as_secs()}));
+            news(News::Over(end));
+        });
+        Ok(Self { stop, talking, file })
+    }
+
+    /// The user talks to us, or has stopped doing so.
+    pub fn talking(&self, yes: bool) {
+        self.talking.send_replace(yes);
+    }
+
+    /// What is on its way is still written down. `News::Over` says when that is done.
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+}
+
+impl Drop for Captions {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+enum State {
+    Waits,
+    Flies,
+    Done(Result<String, Gap>),
+}
+
+struct Piece {
+    number: u64,
+    from: Duration,
+    to: Duration,
+    sound: Arc<Vec<i16>>,
+    state: State,
+}
+
+struct Desk<N> {
+    by: Arc<Transcriber>,
+    ledger: Ledger,
+    log: Log,
+    news: Arc<N>,
+    show: Show,
+    files: Option<Files>,
+    /// So much sound is kept at most.
+    keep: Duration,
+    most: Option<Duration>,
+    t0: Instant,
+    /// In the order in which they were said.
+    pieces: VecDeque<Piece>,
+    number: u64,
+    /// So many are being written down at the moment.
+    flying: usize,
+    /// The service does not answer: nobody asks before `until`, and if it still does not then, it is left alone for `again`.
+    again: Duration,
+    until: Option<Instant>,
+    /// Some of it is missing. One line about all of it is enough.
+    gap: Option<Line>,
+    written: usize,
+    gaps: usize,
+    /// Something was to be heard.
+    loud: bool,
+    told: bool,
+    /// The files were all there was, and they cannot be written any more.
+    lost: bool,
+}
+
+/// The number of a piece, and what came of it.
+type Answer = (u64, Result<String, String>);
+
+impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
+    async fn work(mut self, mut sound: mpsc::Receiver<Heard>, loopback: Loopback, mut stopped: watch::Receiver<bool>, mut talks: watch::Receiver<bool>) -> End {
+        let (tx, mut answers) = mpsc::unbounded_channel::<Answer>();
+        let (mut gate, mut tick) = (Gate::media(), tokio::time::interval(Duration::from_millis(500)));
+        let mut spoken = None;
+        let end = loop {
+            tokio::select! {
+                h = sound.recv() => match h {
+                    Some(Heard::Sound(s)) => {
+                        self.loud |= audio::peak(s.samples()) > SILENT;
+                        let cuts = gate.hear(s.samples());
+                        self.cut(cuts, s.until(), &mut spoken);
+                    }
+                    Some(Heard::Opened(name)) => (self.news)(News::Listens(name)),
+                    Some(Heard::Lost(why)) => (self.news)(News::Lost(why)),
+                    Some(Heard::Ended) => break End::Played,
+                    None => break End::Crashed,
+                },
+                Some((n, words)) = answers.recv() => if let Err(x) = self.answered(n, words) { break End::Trouble(x) },
+                _ = tick.tick() => {
+                    let long = self.t0.elapsed();
+                    if self.most.is_some_and(|m| long >= m) {
+                        break End::Long;
+                    }
+                    if !self.loud && !self.told && long >= NOTHING {
+                        self.told = true;
+                        (self.news)(News::Nothing);
+                    }
+                }
+                _ = talks.changed() => {}
+                _ = stopped.wait_for(|s| *s) => break End::Asked,
+            }
+            if let Err(x) = self.ask(*talks.borrow(), &tx) {
+                break End::Trouble(x);
+            }
+            self.pass_on();
+            // nothing is paid for that nobody gets to see
+            if self.lost {
+                break End::NotWritten;
+            }
+        };
+        // nobody is listened to any more
+        drop(loopback);
+        let mut now = self.t0.elapsed();
+        while let Ok(h) = sound.try_recv() {
+            if let Heard::Sound(s) = h {
+                now = s.until();
+                let cuts = gate.hear(s.samples());
+                self.cut(cuts, now, &mut spoken);
+            }
+        }
+        self.cut(gate.end(), now, &mut spoken);
+        let end = self.finish(end, answers, tx).await;
+        self.log.ev("captions_lines", json!({"lines": self.written, "gaps": self.gaps}));
+        end
+    }
+
+    /// What is on its way comes in, as long as somebody would still wait for it.
+    async fn finish(&mut self, end: End, mut answers: mpsc::UnboundedReceiver<Answer>, tx: mpsc::UnboundedSender<Answer>) -> End {
+        let last = tokio::time::sleep(if self.files.is_some() || self.show == Show::Terminal { LAST } else { LAST_SHOWN });
+        tokio::pin!(last);
+        // there is no use in asking somebody who says no
+        while !matches!(end, End::Trouble(_) | End::NotWritten) && self.pieces.iter().any(|p| !matches!(p.state, State::Done(_))) {
+            if self.ask(false, &tx).is_err() {
+                break;
+            }
+            tokio::select! {
+                Some((n, words)) = answers.recv() => if self.answered(n, words).is_err() { break },
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                _ = &mut last => break,
+            }
+            self.pass_on();
+        }
+        let why = if self.until.is_some() || matches!(end, End::Trouble(_)) { Gap::Offline } else { Gap::TooSlow };
+        for p in &mut self.pieces {
+            if !matches!(p.state, State::Done(_)) {
+                p.state = State::Done(Err(why));
+            }
+        }
+        self.pass_on();
+        if let Some(g) = self.gap.take() {
+            self.tell(g);
+        }
+        end
+    }
+
+    /// `until`: when the last sound the gate has heard ended. `spoken`: what may turn out to be a piece.
+    fn cut(&mut self, cuts: Vec<Cut>, until: Duration, spoken: &mut Option<Piece>) {
+        for c in cuts {
+            match c {
+                Cut::Try(sound, ago) => {
+                    let to = until.saturating_sub(LENGTH * ago as u32);
+                    let from = until.saturating_sub(length(sound.len(), audio::RATE));
+                    self.number += 1;
+                    *spoken = Some(Piece { number: self.number, from, to, sound: Arc::new(sound), state: State::Waits });
+                }
+                // whoever is talked to cannot wait that long, but a subtitle can: only what stands is paid for
+                Cut::Stands => self.pieces.extend(spoken.take()),
+                Cut::On => *spoken = None,
+                Cut::Begun => {}
+            }
+        }
+        let long = |p: &Piece| if matches!(p.state, State::Done(_)) { Duration::ZERO } else { p.to - p.from };
+        let mut all: Duration = self.pieces.iter().map(long).sum();
+        let why = if self.until.is_some() { Gap::Offline } else { Gap::TooSlow };
+        for p in &mut self.pieces {
+            if all <= self.keep {
+                break;
+            }
+            if let State::Waits = p.state {
+                all -= long(p);
+                (p.state, p.sound) = (State::Done(Err(why)), Arc::default());
+            }
+        }
+    }
+
+    /// As many of them as may be asked about go out. An error: the user has to do something first.
+    fn ask(&mut self, talking: bool, tx: &mpsc::UnboundedSender<Answer>) -> Result<(), Trouble> {
+        if self.until.is_some_and(|u| Instant::now() < u) {
+            return Ok(());
+        }
+        // one is enough to find out whether the service is there again
+        let most = if talking || self.until.is_some() { MAKES_ROOM } else { AT_ONCE };
+        while self.flying < most {
+            let Some(p) = self.pieces.iter_mut().find(|p| matches!(p.state, State::Waits)) else { return Ok(()) };
+            if self.ledger.used(SHARE) {
+                return Err(Trouble::Budget);
+            }
+            p.state = State::Flies;
+            self.flying += 1;
+            let (n, sound, by, ledger, tx) = (p.number, p.sound.clone(), self.by.clone(), self.ledger.clone(), tx.clone());
+            tokio::spawn(async move { drop(tx.send((n, by.piece(&sound, &ledger).await))) });
+        }
+        Ok(())
+    }
+
+    /// An error: it would be the same with every other piece.
+    fn answered(&mut self, n: u64, words: Result<String, String>) -> Result<(), Trouble> {
+        self.flying -= 1;
+        let api = self.by.api();
+        let p = self.pieces.iter_mut().find(|p| p.number == n).expect("nobody else takes it away");
+        let mut e = json!({"piece": n, "s": (p.to - p.from).as_secs_f64(), "after": self.t0.elapsed().saturating_sub(p.to).as_millis() as u64});
+        let trouble = words.as_ref().err().map(|why| (Trouble::of(why, api), why));
+        match &trouble {
+            None => {}
+            Some((_, why)) => e["error"] = json!(why.split([':', '：']).next().unwrap_or_default()),
+        }
+        if let Ok(text) = &words {
+            e["text"] = self.log.private(text);
+        }
+        self.log.ev("caption", e);
+        match trouble {
+            Some((Some(x), _)) if x.lasts() => {
+                p.state = State::Waits;
+                return Err(x);
+            }
+            // it is there, but not for us at the moment
+            Some((Some(_), _)) => {
+                p.state = State::Waits;
+                if self.until.is_none() {
+                    (self.news)(News::Interrupted(true));
+                }
+                // of several that come back at once the first one counts
+                if self.until.is_none_or(|u| Instant::now() >= u) {
+                    self.until = Some(Instant::now() + self.again);
+                    self.again = (self.again * 2).min(PAUSE_MOST);
+                }
+                return Ok(());
+            }
+            Some((None, _)) => p.state = State::Done(Err(Gap::Refused)),
+            None => p.state = State::Done(Ok(transcript::plain(&words.unwrap_or_default()))),
+        }
+        p.sound = Arc::default();
+        self.again = PAUSE;
+        if self.until.take().is_some() {
+            (self.news)(News::Interrupted(false));
+        }
+        Ok(())
+    }
+
+    /// What is known goes on, in the order in which it was said.
+    fn pass_on(&mut self) {
+        while let Some(p) = self.pieces.pop_front_if(|p| matches!(p.state, State::Done(_))) {
+            let State::Done(text) = p.state else { unreachable!("just seen") };
+            let line = Line { from: p.from, to: p.to, text };
+            match (&line.text, &mut self.gap) {
+                (Err(why), Some(Line { to, text: Err(was), .. })) if why == was => *to = line.to,
+                (Err(_), _) => {
+                    if let Some(g) = self.gap.replace(line) {
+                        self.tell(g);
+                    }
+                }
+                // music, or somebody who only laughs
+                (Ok(t), _) if !t.contains(char::is_alphanumeric) => {}
+                (Ok(_), _) => {
+                    if let Some(g) = self.gap.take() {
+                        self.tell(g);
+                    }
+                    self.tell(line);
+                }
+            }
+        }
+    }
+
+    fn tell(&mut self, line: Line) {
+        if line.text.is_ok() { self.written += 1 } else { self.gaps += 1 }
+        match self.show {
+            Show::Terminal => ui::line(&transcript::read(&line)),
+            Show::Nowhere => {}
+        }
+        if let Some(f) = &mut self.files
+            && let Err(e) = f.write(&line)
+        {
+            // what is written already stays
+            self.files = None;
+            self.lost = self.show == Show::Nowhere;
+            self.keep = KEEP_SHOWN;
+            self.log.ev("captions_not_written", json!({"error": format!("{e:#}")}));
+            (self.news)(News::NotWritten(format!("{e:#}")));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "captions_tests.rs"]
+mod tests;

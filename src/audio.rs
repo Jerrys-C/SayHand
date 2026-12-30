@@ -96,6 +96,11 @@ impl Chunker {
         Self { rs: (rate != RATE).then(|| Resampler::new(rate, RATE)), channels, mono: vec![], ready: vec![] }
     }
 
+    /// So many samples wait for more, because they are not a whole chunk yet.
+    pub(crate) fn waiting(&self) -> usize {
+        self.ready.len()
+    }
+
     pub(crate) fn feed(&mut self, data: impl Iterator<Item = f32>, mut out: impl FnMut(Vec<i16>)) {
         let (mut acc, mut n) = (0.0, 0);
         self.mono.clear();
