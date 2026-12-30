@@ -117,7 +117,7 @@ section!(Memory { keep_days: u32 = 7 });
 section!(Hotkeys { toggle: String = "ctrl+alt+shift+f9".into(), confirm: String = "ctrl+alt+shift+enter".into(), talk: String = "f8".into() });
 section!(Audio { microphone: String = String::new() });
 // What is said in what the computer plays, see `captions`. Who writes it down is chosen for itself: a call has other people in it.
-section!(Captions { by: String = String::new(), folder: String = String::new(), max_hours: f64 = 3.0 });
+section!(Captions { by: String = String::new(), folder: String = String::new(), max_hours: f64 = 3.0, lines: usize = 2, pause_mic: bool = true, lower_while_talking: bool = true });
 section!(Mouse { size: u32 = 20, rest_s: f64 = 4.0, speed: Speed = Speed::Fast, fast_ms: Way = [180.0, 260.0, 520.0], in_a_row_ms: Way = [110.0, 170.0, 320.0], slow_ms: Way = [380.0, 800.0, 1300.0], still_ms: u64 = 50, patience_ms: u64 = 2000, stroke_ms: u64 = 60 });
 section!(Keyboard { letter_ms: u64 = 15 });
 section!(Model { provider: String = OPENAI.into(), session: bool = true, quick: bool = true, film: bool = true, max_parallel: usize = 3, hedge_ms: u64 = 2500 });
@@ -817,6 +817,9 @@ impl Config {
         if !(0.0..=24.0).contains(&c.max_hours) {
             return Err(format!("[captions] max_hours 取值范围为 0–24，当前为 {}", c.max_hours));
         }
+        if !(1..=5).contains(&c.lines) {
+            return Err(format!("[captions] lines 取值范围为 1–5，当前为 {}", c.lines));
+        }
         if !(1..=200).contains(&self.keyboard.letter_ms) {
             return Err(format!("[keyboard] letter_ms 取值范围为 1–200，当前为 {}", self.keyboard.letter_ms));
         }
@@ -1066,7 +1069,7 @@ mod tests {
         assert!(c.captions_by().is_none() && c.ear.is_some(), "the one for the microphone is not simply taken");
         let c = read("[hear]\nby = \"openai\"\n[captions]\nby = \"deepseek\"").unwrap();
         assert_eq!((c.ear, c.captions_by()), (Some(Ear::OpenAi), Some(Ear::DeepSeek)));
-        for bad in ["by = \"me\"", "max_hours = -1.0", "max_hours = 25.0", "nothing = 1"] {
+        for bad in ["by = \"me\"", "max_hours = -1.0", "max_hours = 25.0", "lines = 0", "lines = 6", "nothing = 1"] {
             assert!(read(&format!("[captions]\n{bad}")).is_err(), "{bad}");
         }
         assert_eq!(own_lines("[captions]\nfolder = 'D:\\my secret'\nby = \"deepseek\"")["captions.folder"], "changed", "where it is, is nobody else's business");

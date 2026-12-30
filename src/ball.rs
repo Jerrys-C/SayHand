@@ -29,6 +29,10 @@ const MIC: f32 = 30.0;
 const CROSS: f32 = 20.0;
 const CROSS_AT: (f32, f32) = (-3.0, 1.0);
 const CROSS_ALONE: f32 = 3.0;
+/// The mark that says that what the computer plays is written down: how large it is, and its middle, at the lower edge of the ball, where the pointer in it does not reach.
+const MARK: f32 = 12.0;
+const MARK_AT: (f32, f32) = (8.0, 35.0);
+const RED: Rgb = Rgb(226, 62, 62);
 /// The picture of the ball: side, and where it is in the strip. `MID`: the middle of the ball in it, `TIP`: the tip of the pointer.
 const FRAME: f32 = 54.0;
 const LEFT: f32 = -4.0;
@@ -354,6 +358,13 @@ fn layout(l: &Look, m: &impl Measure, k: f32) -> Layout {
 }
 
 impl Layout {
+    /// Where the mark can be pressed: it is easier to hit than it looks, and still leaves most of the ball.
+    fn mark(&self, screen: [i32; 4], k: f32) -> (Press, [i32; 4]) {
+        let (x, y) = (screen[0] as f32 + (screen[2] as f32 - self.w * k) / 2.0 + MARK_AT.0 * k, screen[1] as f32 + (self.top + MARK_AT.1) * k);
+        let half = (MARK / 2.0 + 3.0) * k;
+        (Press::Captions, [(x - half) as i32, (y - half) as i32, (x + half).ceil() as i32, (y + half).ceil() as i32])
+    }
+
     /// What can be pressed, on the desktop. While the user types the strip belongs to the box they type in. `cross`: it is to be seen.
     fn areas(&self, screen: [i32; 4], k: f32, typing: bool, cross: bool) -> Vec<(Press, [i32; 4])> {
         let (x, y) = (screen[0] as f32 + (screen[2] as f32 - self.w * k) / 2.0, screen[1] as f32 + self.top * k);
@@ -845,6 +856,7 @@ enum Cmd {
     /// Size of the pointer, and after how long it goes home.
     Pointer(u32, Duration),
     Hint(String),
+    Recording(bool),
     Pressed(Press),
     /// What the user types needs so much room, and what they have typed.
     Room(Room),
@@ -909,6 +921,16 @@ impl Ball {
         let _ = self.0.send(Cmd::Hint(text.into()));
     }
 
+    /// A few words that do not come from the work.
+    pub fn note(&self, text: &str) {
+        self.told(Front::Note(text.into()));
+    }
+
+    /// What the computer plays is being written down: the mark for it is there from now on, or is gone.
+    pub fn recording(&self, yes: bool) {
+        let _ = self.0.send(Cmd::Recording(yes));
+    }
+
     /// The hook has found out that the user means this.
     pub fn pressed(&self, p: Press) {
         let _ = self.0.send(Cmd::Pressed(p));
@@ -971,6 +993,8 @@ struct Stage {
     steady: bool,
     /// On its way from a window: since when, from where, how large, and what is drawn meanwhile.
     comes: Option<(Instant, (f32, f32), f32, Picture)>,
+    /// What the computer plays is being written down.
+    records: bool,
 }
 
 impl Stage {
@@ -1012,6 +1036,7 @@ impl Stage {
             wobbled: None,
             steady: false,
             comes: None,
+            records: false,
         })
     }
 
@@ -1112,6 +1137,10 @@ impl Stage {
                 }
             }
             Cmd::Hint(text) => self.state.hint = Some((text, now)),
+            Cmd::Recording(yes) => {
+                (self.records, self.rests) = (yes, false);
+                self.touchable();
+            }
             Cmd::Pressed(Press::Ball) => self.type_now(),
             Cmd::Pressed(Press::Field) => {
                 if let Some(b) = &self.typing {
@@ -1236,7 +1265,8 @@ impl Stage {
     /// Tell the hook where the buttons are.
     fn touchable(&self) {
         let Some(look) = &self.look else { return self.buttons.set_all(vec![]) };
-        self.buttons.set_all(self.layout.areas(self.screen, self.k, look.typing.is_some(), self.over));
+        let mark = self.records.then(|| self.layout.mark(self.screen, self.k));
+        self.buttons.set_all(mark.into_iter().chain(self.layout.areas(self.screen, self.k, look.typing.is_some(), self.over)).collect());
     }
 
     /// Where the tip of the pointer is while it is in the ball.
@@ -1427,6 +1457,12 @@ impl Stage {
         if !self.out {
             p.stamp(&pics.pen, at, side * size, 1.0, None);
             p.stamp(&pics.pen_off, at, side * size, grey, None);
+        }
+        if self.records {
+            let (cx, cy) = (x + MARK_AT.0 * k, y + MARK_AT.1 * k);
+            let disc = |p: &mut Picture, r: f32, color| p.round([cx - r, cy - r, 2.0 * r, 2.0 * r], r, color, 1.0);
+            disc(&mut p, (MARK / 2.0 + 1.5) * k, WHITE);
+            disc(&mut p, MARK / 2.0 * k, RED);
         }
         let cross = self.cross.at(now);
         if cross > 0.01 {
@@ -1888,6 +1924,26 @@ mod tests {
         assert!(edit().is_none() && !crate::type_box::is_open() && through());
         assert!(rx.try_recv().is_err(), "and what was half written is not sent");
         ball.quit();
+    }
+
+    #[test]
+    fn the_mark_of_a_recording_is_on_the_ball_and_leaves_room_for_a_press_on_it() {
+        for (screen, k) in [([0, 0, 1920, 1080], 1.0), ([-2560, 100, 2560, 1440], 1.5)] {
+            for l in [Look::ball(Pose::Rest), Look::words("执行中", Right::Stop, Pose::Think)] {
+                let l = layout(&l, &Even, k);
+                let (what, m) = l.mark(screen, k);
+                let areas = l.areas(screen, k, false, true);
+                let ball = areas.last().unwrap().1;
+                assert_eq!(what, Press::Captions);
+                assert!(m[0] >= ball[0] - 2 && m[1] > ball[1] && m[2] <= ball[0] + (HIGH * k) as i32 + 1 && m[3] <= ball[3] + 1, "{m:?} {ball:?}");
+                let own = (m[2] - m[0]) * (m[3] - m[1]);
+                assert!((own as f32) < (HIGH * k).powi(2) / 4.0, "most of the ball is still the ball");
+                // the button that stops a task and the cross are something else
+                for (p, a) in areas.iter().filter(|a| a.0 != Press::Ball) {
+                    assert!(a[0] >= m[2] || a[2] <= m[0] || a[1] >= m[3] || a[3] <= m[1], "{p:?} {a:?} {m:?}");
+                }
+            }
+        }
     }
 
     #[test]

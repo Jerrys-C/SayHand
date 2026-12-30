@@ -1,5 +1,6 @@
 //! The icon beside the clock with its menu. The window behind it is never seen. It also finds out that the program was started once more.
 use crate::app::App;
+use crate::subtitles::{self, Which};
 use crate::ui::t;
 use anyhow::{Context, Result};
 use std::cell::RefCell;
@@ -26,6 +27,9 @@ const SETTINGS: usize = 1;
 const PAUSE: usize = 2;
 const QUIT: usize = 3;
 const HIDE: usize = 4;
+const SHOWN: usize = 5;
+const WRITTEN: usize = 6;
+const FOLDER: usize = 7;
 
 /// Numbers of the icons in the program file, see build.rs.
 pub const COLORED: u16 = 1;
@@ -101,11 +105,23 @@ fn put(h: HWND, how: NOTIFY_ICON_MESSAGE, pale: bool) {
     }
 }
 
+/// Subtitles and transcripts of what the computer plays.
+fn captions(app: &App, all: &mut Vec<(usize, &'static str, bool)>) {
+    // to begin or end them means another way to talk for whoever is listened to all the time, and that is no time for it
+    let may = !app.guiding() && !(app.busy() && app.listens());
+    all.push((SHOWN, t("显示字幕", "Show subtitles"), may));
+    all.push((WRITTEN, t("转写到文件", "Write a transcript"), may));
+    if subtitles::folder(app).is_some() {
+        all.push((FOLDER, t("打开文稿文件夹", "Open the transcripts"), true));
+    }
+}
+
 /// What can be picked, in this order; the empty line stands before the last one. False: not now.
 fn entries(app: &App, ball: bool) -> Vec<(usize, &'static str, bool)> {
     let hidden = app.hidden();
     let hide = if hidden { t("显示", "Show") } else { t("隐藏", "Hide") };
     let mut all = vec![(SETTINGS, t("设置", "Settings"), true)];
+    captions(app, &mut all);
     if ball {
         // whoever something is done for has to see it
         all.push((HIDE, hide, !app.busy()));
@@ -125,7 +141,8 @@ fn menu(h: HWND, app: &App, at: (i32, i32), ball: bool) -> usize {
             if id == QUIT {
                 let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
             }
-            let _ = AppendMenuW(m, if possible { MF_STRING } else { MF_STRING | MF_GRAYED }, id, &HSTRING::from(name));
+            let on = id == SHOWN && app.subtitles.is(Which::Shown) || id == WRITTEN && app.subtitles.is(Which::Written);
+            let _ = AppendMenuW(m, if possible { MF_STRING } else { MF_STRING | MF_GRAYED } | if on { MF_CHECKED } else { MF_UNCHECKED }, id, &HSTRING::from(name));
         }
         if ball {
             crate::type_box::menu_opens();
@@ -150,6 +167,13 @@ fn picked(app: &Arc<App>, what: usize) {
         HIDE if app.hidden() => app.hide(false),
         // it may have begun to work while the menu was open
         HIDE => app.dismiss(),
+        SHOWN => app.subtitles.toggle(app, Which::Shown),
+        WRITTEN => app.subtitles.toggle(app, Which::Written),
+        FOLDER => {
+            if let Some(f) = subtitles::folder(app) {
+                unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(f.as_path()), None, None, SW_SHOWNORMAL) };
+            }
+        }
         QUIT => unsafe { PostQuitMessage(0) },
         _ => {}
     }

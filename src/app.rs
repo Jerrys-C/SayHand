@@ -9,6 +9,7 @@ use crate::console_input::Typed;
 use crate::input_hook::GuardEv;
 use crate::overlay::{Press, StopButton};
 use crate::prompts::{Home, read_text};
+use crate::subtitles::Subtitles;
 use crate::trouble::{Cure, Trouble};
 use crate::ui::{Face, Front, t};
 use crate::{Args, settings_window, tray, ui};
@@ -91,6 +92,8 @@ pub struct App {
     /// Nobody is to be listened to. The work begins anew with every change of the settings, and the microphone must not open with it.
     off: Switch,
     heard: Mutex<Heard>,
+    /// What the computer plays, written down. It does not need the work, and the work knows nothing of it.
+    pub subtitles: Subtitles,
     tray: AtomicIsize,
     pub runtime: tokio::runtime::Handle,
 }
@@ -128,6 +131,7 @@ impl App {
             let f = self.face.lock().unwrap();
             (f.listens(), f.mic)
         };
+        self.subtitles.stop(self);
         // first this, and it goes without a word
         self.hide(true);
         if always {
@@ -148,6 +152,11 @@ impl App {
         f.question.is_some() || f.bar.as_ref().is_some_and(|b| b.stop)
     }
 
+    /// The user is listened to without holding a key.
+    pub fn listens(&self) -> bool {
+        self.face.lock().unwrap().listens()
+    }
+
     pub fn tray_is(&self, window: isize) {
         self.tray.store(window, Ordering::Relaxed);
     }
@@ -164,6 +173,7 @@ impl App {
         if let Front::Face(new) = &f {
             let old = std::mem::replace(&mut *self.face.lock().unwrap(), new.clone());
             self.off.told(&old, new);
+            self.subtitles.mic(new.mic && !new.live);
             if old.open != new.open {
                 self.refresh_tray();
             }
@@ -181,6 +191,7 @@ impl App {
     pub fn guard(&self, g: GuardEv) {
         let listens = self.face.lock().unwrap().listens();
         let halt = g == GuardEv::Halt;
+        self.subtitles.guard(&g);
         if halt {
             // to be seen before anything has come of it
             self.ball.pressed(Press::Stop);
@@ -224,6 +235,7 @@ impl App {
         *self.work.lock().unwrap() = None;
         *self.face.lock().unwrap() = Face::default();
         self.buttons.set_all(vec![]);
+        self.subtitles.nobody_talks();
         self.refresh_tray();
     }
 
@@ -253,6 +265,7 @@ impl App {
     /// The settings are different from now on.
     pub fn changed(&self, now: bool) {
         self.accounts().apply_proxy();
+        self.subtitles.check(self);
         let _ = self.orders.send(Order::Changed { now });
     }
 
@@ -275,6 +288,7 @@ impl App {
             },
             Wish::Press(Press::Mend) => self.pause(false),
             Wish::Press(Press::Hide) => self.dismiss(),
+            Wish::Press(Press::Captions) => self.subtitles.stop(self),
             Wish::Press(_) => {}
         }
     }
@@ -303,6 +317,9 @@ async fn work(app: &Arc<App>, orders: &mut UnboundedReceiver<Order>) -> End {
         *app.read.lock().unwrap() = read_text(&home.settings())?;
         let mut cfg = Config::load(&home.settings(), None, None)?.beside(&home.0);
         accounts::fit(&mut cfg);
+        if app.subtitles.holds() {
+            cfg.heard_by(cfg.ear, false);
+        }
         ui::speak(cfg.lang());
         home.prepare_for(&cfg.provider.name, cfg.provider.api)?;
         let prompts = home.prompts(&cfg.provider.name, cfg.provider.api)?;
@@ -411,6 +428,7 @@ async fn engine(app: Arc<App>, mut orders: UnboundedReceiver<Order>) {
                     None => {}
                 },
                 Some(Order::Wish(Wish::Press(Press::Menu))) => app.menu(),
+                Some(Order::Wish(Wish::Press(Press::Captions))) => app.subtitles.stop(&app),
                 Some(Order::Wish(_)) => {}
             }
         }
@@ -446,6 +464,7 @@ pub fn start(guide: bool) -> Result<()> {
         hidden: AtomicBool::new(false),
         off: Switch::default(),
         heard: Mutex::new(Heard::Typing),
+        subtitles: Subtitles::default(),
         tray: AtomicIsize::new(0),
         runtime: runtime.handle().clone(),
     });
@@ -470,6 +489,7 @@ pub fn start(guide: bool) -> Result<()> {
     });
     let end = tray::serve(app.clone());
     settings_window::close();
+    app.subtitles.leave(&app);
     app.quit();
     let _ = engine.join();
     app.ball.quit();

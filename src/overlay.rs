@@ -55,6 +55,8 @@ pub enum Press {
     Mic,
     /// The little cross: the ball goes, and nobody is listened to any more.
     Hide,
+    /// The mark that says that what the computer plays is written down. A press ends that.
+    Captions,
     /// Where the user types, and the strip around it. Both get their clicks themselves.
     Field,
 }

@@ -52,6 +52,7 @@ mod settings_window;
 mod sim;
 mod snaps;
 mod start_menu;
+mod subtitles;
 mod track;
 mod transcriber;
 mod tray;
