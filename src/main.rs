@@ -27,6 +27,7 @@ mod fast;
 mod frame;
 mod frame_history;
 mod hearing;
+mod hush;
 mod input;
 mod input_hook;
 mod key;
