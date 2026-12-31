@@ -2888,7 +2888,8 @@ impl Agent {
             // before anything else about it is looked at
             ModelEv::Call { action, call, target } if !only_marks && tied => {
                 f.got = true;
-                if !f.quick && self.acting.as_ref().is_none_or(|a| a.flight == id) {
+                // of all the steps of an answer the first one is enough to say so
+                if !f.quick && !f.misread && self.acting.as_ref().is_none_or(|a| a.flight == id) {
                     (f.won, f.misread) = (true, true);
                     self.holds_still(id, &action, target.as_ref().map(|t| t.what.as_str()), call);
                 }

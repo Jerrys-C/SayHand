@@ -22,7 +22,7 @@ struct Fake {
 }
 
 #[derive(Clone, Default)]
-struct Recorder(Arc<Mutex<Fake>>);
+pub(super) struct Recorder(Arc<Mutex<Fake>>);
 
 impl Ears for Recorder {
     fn open(&self, to: Sink) {
@@ -39,6 +39,28 @@ impl Ears for Recorder {
 }
 
 impl Recorder {
+    /// A video in which this is said after a moment.
+    pub(super) fn playing(words: &'static str) -> Self {
+        let me = Self::default();
+        let weak = Arc::downgrade(&me.0);
+        std::thread::spawn(move || {
+            let mut since = None;
+            while let Some(all) = weak.upgrade() {
+                let to = all.lock().unwrap().to.clone();
+                let now = Instant::now();
+                if let Some(to) = to {
+                    if since.is_none() {
+                        since = Some(now);
+                        to.tell(Told::Said(Overheard::new(now, now + Duration::from_millis(900), Ok(words.into()))));
+                    }
+                    to.tell(Told::Until(now));
+                }
+                drop(all);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        me
+    }
     fn tell(&self, t: Told) {
         self.0.lock().unwrap().to.as_ref().expect("somebody listens").tell(t);
     }
