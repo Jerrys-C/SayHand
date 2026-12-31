@@ -4,7 +4,7 @@ name: package
 
 on:
   push:
-    branches: [system-audio]
+    branches: [video-understanding]
   workflow_dispatch:
 
 permissions:
@@ -40,7 +40,7 @@ jobs:
           # it starts, and knows the new command
           package\sayhand.com --help | Select-String transcribe
           if (-not $?) { exit 1 }
-          $zip = 'SayHand-system-audio-preview-1-windows-x64.zip'
+          $zip = 'SayHand-video-understanding-test-windows-x64.zip'
           Compress-Archive package\* $zip
           $sum = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$sum  $zip" | Tee-Object SHA256SUMS.txt
@@ -49,7 +49,7 @@ jobs:
         with:
           name: windows-x64
           path: |
-            SayHand-system-audio-preview-1-windows-x64.zip
+            SayHand-video-understanding-test-windows-x64.zip
             SHA256SUMS.txt
             COMMIT.txt
           if-no-files-found: error
