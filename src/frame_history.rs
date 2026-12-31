@@ -17,7 +17,7 @@ const QUALITY: u8 = 85;
 const SAME: f32 = 0.03;
 const CELLS: (usize, usize) = (96, 54);
 
-type Thumb = Vec<u8>;
+pub type Thumb = Vec<u8>;
 
 pub struct Page {
     pub id: i32,
@@ -39,7 +39,7 @@ struct Kept {
 pub struct Pages(Mutex<Kept>);
 
 /// The brightness of every cell, from a part of its pixels.
-fn thumb(f: &Frame) -> Thumb {
+pub fn thumb(f: &Frame) -> Thumb {
     let (w, h, px) = (f.w as usize, f.h as usize, f.bgra.as_chunks::<4>().0);
     let mut out = Vec::with_capacity(CELLS.0 * CELLS.1);
     for cy in 0..CELLS.1 {
@@ -58,7 +58,7 @@ fn thumb(f: &Frame) -> Thumb {
     out
 }
 
-fn differ(a: &Thumb, b: &Thumb) -> f32 {
+pub fn differ(a: &Thumb, b: &Thumb) -> f32 {
     a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 6).count() as f32 / a.len().max(1) as f32
 }
 

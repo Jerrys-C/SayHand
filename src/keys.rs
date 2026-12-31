@@ -10,6 +10,9 @@ pub const ESC: u16 = 0x1B;
 pub const ENTER: u16 = 0x0D;
 pub const TAB: u16 = 0x09;
 
+/// Whatever plays something stops, or goes on.
+pub const PLAY_PAUSE: &str = "media_play_pause";
+
 pub fn vk(name: &str) -> Option<u16> {
     Some(match name {
         "ctrl" | "control" => CTRL,
@@ -35,6 +38,7 @@ pub fn vk(name: &str) -> Option<u16> {
         "apps" | "menu" | "contextmenu" => 0x5D,
         "pause" | "break" => 0x13,
         "scrolllock" | "scroll_lock" => 0x91,
+        PLAY_PAUSE => 0xB3,
         "plus" | "=" => 0xBB,
         "minus" | "-" => 0xBD,
         "," => 0xBC,
@@ -151,7 +155,7 @@ pub fn pretty(combo: &str) -> String {
 }
 
 pub fn extended(vk: u16) -> bool {
-    matches!(vk, 0x21..=0x28 | 0x2C..=0x2E | 0x5B..=0x5D | RIGHT_CTRL | RIGHT_ALT)
+    matches!(vk, 0xB3 | 0x21..=0x28 | 0x2C..=0x2E | 0x5B..=0x5D | RIGHT_CTRL | RIGHT_ALT)
 }
 
 #[derive(Clone, Debug, PartialEq)]

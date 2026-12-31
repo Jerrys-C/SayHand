@@ -508,6 +508,8 @@ impl Agent {
     /// Words become part of the task. `first`: they begin a new line. `held`: so is the key; when the last of them was spoken, and whether
     /// somebody goes on speaking.
     fn take_in(&mut self, words: &str, first: bool, held: Option<(Instant, bool)>) {
+        // these can only be the user's: they held the key, or typed it
+        self.user_has_the_word();
         let (t, now) = (&mut self.task, Instant::now());
         let ended = held.map_or(now, |h| h.0);
         if first && !t.heard.is_empty() {

@@ -49,6 +49,9 @@ use forethought::Weighed;
 mod live_decisions;
 #[path = "overtaken.rs"]
 mod overtaken;
+#[path = "listening.rs"]
+mod listening;
+use listening::{LISTENED, Listening};
 
 /// Looks after a pause: a half sentence, a dictation or a risky request may be complete now. The first comes after `live.pause_ms`,
 /// the second so much later.
@@ -673,6 +676,11 @@ struct Known {
     awaits: bool,
     /// It has been told that the old pictures are about to go.
     clearing: bool,
+    /// So many lines of what the PC plays it has been told, and whether pictures of that went along.
+    overheard: usize,
+    sheet: bool,
+    /// It was asked while mouse and keyboard were locked because of them, see `listening`.
+    locked: bool,
     /// The user's preferences it has been told.
     preferences: Arc<str>,
     asked: Instant,
@@ -778,6 +786,8 @@ struct Acting {
     pressed: Vec<(i32, i32)>,
     /// It is carried out even where its targets have changed since.
     insist: bool,
+    /// Mouse and keyboard were locked when it was asked.
+    locked: bool,
     /// Where its own texts and filled shapes lay that it has wiped: what is under them nobody has seen yet.
     wiped: Vec<[f32; 4]>,
 }
@@ -830,7 +840,7 @@ fn after_marks(why: &str) -> bool {
 
 /// Follows at once from an answer whose last bytes may still be on their way.
 fn follows(why: &str) -> bool {
-    matches!(why, STOPS_SHORT | "next step" | "stale" | "looked back" | "look closer" | "switched" | "no such screen" | "display")
+    matches!(why, STOPS_SHORT | "next step" | "stale" | "looked back" | "look closer" | LISTENED | "switched" | "no such screen" | "display")
 }
 
 /// The picture on which a mark was put where it is.
@@ -1074,6 +1084,8 @@ pub struct Agent {
     warmed: Instant,
     /// What is kept about the user.
     kept: Kept,
+    /// What the computer plays, if the model wants to hear it.
+    listening: Listening,
 }
 
 pub struct Parts {
@@ -1210,6 +1222,7 @@ impl Agent {
             chatter: None,
             warmed: now,
             kept: Kept::new(memory),
+            listening: Listening::default(),
         }
     }
 
@@ -1358,6 +1371,7 @@ impl Agent {
             _ if self.listening() && !self.key_is_down() => return Some(self.at_the_top("正在转写", working, true)),
             _ if !working && !self.whole() && self.greeted.elapsed() < GREETING => return Some(self.at_the_top("聆听中", false, false)),
             _ if !working => return None,
+            _ if self.listening.waits() => "正在听电脑的声音",
             Some(n) => n,
             None if t.step => "等待用户操作",
             None => "执行中",
@@ -1828,6 +1842,10 @@ impl Agent {
 
     /// Words of somebody who may still be speaking, and may not mean us. With Live they come while they are being said.
     fn take_down(&mut self, text: &str, began: Instant, ended: Instant, end_ms: u64) {
+        if self.listening.on() {
+            // what the microphone hears now is more likely the video than the user
+            return self.log.ev("not_the_user", json!({"chars": text.chars().count()}));
+        }
         let (now, by_task) = (Instant::now(), self.by_task());
         let t = &mut self.task;
         if began.saturating_duration_since(t.last_heard) > open_mic::LINE_GAP {
@@ -1958,7 +1976,7 @@ impl Agent {
         (self.task.addressed, self.stopped) = (addressed, false);
         let (id, spent) = (self.next_id(), self.ledger.model());
         self.task.begun.get_or_insert((now, spent));
-        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, whole: self.task.whole, awaits: false, clearing: false, preferences: self.preferences(), asked: now };
+        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, whole: self.task.whole, awaits: false, clearing: false, overheard: self.listening.given(), sheet: false, locked: self.listening.locked(), preferences: self.preferences(), asked: now };
         let basis = Basis { frame, foreground: self.foreground(), marks: self.ink.watch.rev(), insist: false };
         self.flights.insert(id, Flight::new(LIVE_APP, basis, known, true, None));
         let size = (1920, 1080);
@@ -2089,6 +2107,10 @@ impl Agent {
         if self.task.heard.trim().is_empty() && (!matches!(why, WATCHED | TIDY) || self.past.is_empty()) {
             return;
         }
+        // everything else can wait until the model has heard what it wanted to hear
+        if self.listening.waits() {
+            return;
+        }
         // to go on from an answer it has to be there completely
         if follows(why) && self.held.is_none() && self.flights.values().any(|f| f.won && f.abort.is_none()) {
             self.held = Some((Instant::now(), why));
@@ -2129,7 +2151,8 @@ impl Agent {
         let scale = self.view.scale(frame.display) as f64;
         let views = if looks { vec![] } else { self.views(&frame, size) };
         let t = Instant::now();
-        let film = if looks { None } else { self.film(&frame, size) };
+        let film = if looks { None } else { self.listening.sheet().or_else(|| self.film(&frame, size)) };
+        let sheet = !looks && self.listening.sheet().is_some();
         let took = t.elapsed().as_millis() as u64;
         let images = 1 + back.len() + views.len() + film.as_ref().is_some_and(|f| !f.px.is_empty()) as usize;
         let Some(hold) = self.ledger.hold(&self.cfg.provider.model, &self.cfg.provider.tier, images) else {
@@ -2166,7 +2189,7 @@ impl Agent {
         let told = self.head.as_ref().is_some_and(|h| h.known.clearing);
         let clearing = !told && !looks && self.head.as_ref().is_some_and(|h| h.tokens > full);
         let awaits = why == "next step" && self.task.steps.last().is_some_and(|s| s.text == Action::Wait { on: WaitFor::Screen }.describe());
-        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: !small || self.cfg.provider.small_height == FULL, page: self.pages.newest(), back: !back.is_empty(), think, open: self.task.open, whole: self.task.whole, awaits, clearing: told || clearing, preferences: self.preferences(), asked: self.looked };
+        let known = Known { task: self.task.id, heard: self.task.heard.len(), steps: self.task.steps.len(), frame: frame.clone(), sharp: !small || self.cfg.provider.small_height == FULL, page: self.pages.newest(), back: !back.is_empty(), think, open: self.task.open, whole: self.task.whole, awaits, clearing: told || clearing, overheard: self.listening.given(), sheet, locked: self.listening.locked(), preferences: self.preferences(), asked: self.looked };
         self.log.ev("ask", json!({"id": id, "why": why, "heard": self.task.heard.chars().count(), "images": images, "height": size.1, "parts": views.iter().map(|v| v.area).collect::<Vec<_>>(), "film": film.as_ref().map(|f| json!({"looks": f.looks, "size": f.size, "ms": took})), "screen": frame.display + 1, "think": think,
             "line": conn, "from": self.head.as_ref().map(|h| h.flight), "tokens": self.head.as_ref().map(|h| h.tokens)}));
         let layout = displays::layout(&self.view.displays(), frame.display);
@@ -2178,6 +2201,7 @@ impl Agent {
             }
             None => self.preferences_text() + &self.task.prompt(&layout, &self.ink.watch.seen()) + &self.earlier() + &self.records_text() + &self.pages.list(&frame, 0),
         };
+        text += &self.overheard_text(self.head.as_ref().map(|h| h.known.overheard));
         text += &(self.murmur() + &self.marks_text(&frame, size));
         let cross = self.doubtful(&frame).filter(|_| !looks);
         if cross.is_some() {
@@ -2194,6 +2218,7 @@ impl Agent {
         if conn.is_none() && !looks {
             // nothing goes on from an answer, so nothing else would ever end it
             self.filmed = None;
+            self.listening.seen();
         }
         let ask = Ask { frame: Some(frame), cross, back, text, marks: (false, false), views, film, think, size, scale, link, open: self.task.open, plain: false };
         // what is asked while the user still talks waits for a word of its own
@@ -2537,6 +2562,9 @@ impl Agent {
         if known.sharp {
             self.sharp = false;
         }
+        if known.sheet {
+            self.listening.seen();
+        }
         self.closer.take_if(|c| c.0 < flight);
         self.filmed.take_if(|f| f.flight < flight);
         self.fates.retain(|f| f.0 >= flight);
@@ -2766,7 +2794,7 @@ impl Agent {
             self.flights.remove(&old);
         }
         let id = self.next_id();
-        let known = Known { task: self.task.id, heard: len, steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, whole: self.task.whole, awaits: false, clearing: false, preferences: self.preferences(), asked: Instant::now() };
+        let known = Known { task: self.task.id, heard: len, steps: self.task.steps.len(), frame: frame.clone(), sharp: true, page: 0, back: false, think: false, open: self.task.open, whole: self.task.whole, awaits: false, clearing: false, overheard: 0, sheet: false, locked: self.listening.locked(), preferences: self.preferences(), asked: Instant::now() };
         let basis = Basis { frame, foreground: self.foreground(), marks: seen.rev, insist: false };
         self.log.ev("ask", json!({"id": id, "why": "quick", "heard": self.task.heard.chars().count(), "images": 0}));
         let text = self.preferences_text() + &self.task.quick_prompt() + &Self::quick_marks(&seen);
@@ -2795,7 +2823,7 @@ impl Agent {
         }
         let Some(f) = self.flights.get_mut(&id).filter(|f| !f.used) else { return false };
         f.won = true;
-        let (basis, plain, ms) = (f.basis.clone(), f.plain, f.t0.elapsed().as_millis() as u64);
+        let (basis, plain, ms, locked) = (f.basis.clone(), f.plain, f.t0.elapsed().as_millis() as u64, f.known.locked);
         let left: Vec<_> = self.flights.iter().filter(|&(&k, f)| k != id && !f.quick).map(|(k, f)| f.so_far(*k, &self.log)).collect();
         if !left.is_empty() {
             self.log.ev("won", json!({"id": id, "ms": ms, "plain": plain, "left": left}));
@@ -2807,7 +2835,7 @@ impl Agent {
         let generation = self.generation.load(Ordering::Relaxed);
         self.dirty = false;
         let (seen, front) = (basis.clone(), basis.foreground);
-        self.acting = Some(Acting { flight: id, generation, basis, running: None, seen, front, queue: VecDeque::new(), closed: false, idle: None, pressed: vec![], insist: false, wiped: vec![] });
+        self.acting = Some(Acting { flight: id, generation, basis, running: None, seen, front, queue: VecDeque::new(), closed: false, idle: None, pressed: vec![], insist: false, wiped: vec![], locked });
         true
     }
 
@@ -2815,6 +2843,7 @@ impl Agent {
         // nobody else is at work, or this answer has been drawing so far
         let mine = self.acting.as_ref().is_none_or(|a| a.flight == id && a.running.is_none() && self.marking.is_some());
         let in_sight = matches!(&e, ModelEv::Call { action, .. } if self.in_sight(id, action, size));
+        let tied = matches!(&e, ModelEv::Call { action, .. } if self.flights.get(&id).is_some_and(|f| self.tied(f.known.locked, action)));
         let by_task = self.by_task();
         let Some(f) = self.flights.get_mut(&id) else { return self.too_late(id, e) };
         f.heard_of = Instant::now();
@@ -2850,10 +2879,18 @@ impl Agent {
         match e {
             ModelEv::Aim { x, y } => {
                 f.got = true;
-                if !only_marks && !beside((x, y), size) && mine && self.marking.is_none() && self.claim(id) {
+                if !only_marks && !f.known.locked && !beside((x, y), size) && mine && self.marking.is_none() && self.claim(id) {
                     let a = self.acting.as_ref().expect("claimed");
                     let (x, y) = frame.to_desktop(x, y, size);
                     let _ = self.jobs.send(Job::Aim { gen_: a.generation, x, y, basis: a.basis.clone() });
+                }
+            }
+            // before anything else about it is looked at
+            ModelEv::Call { action, call, target } if !only_marks && tied => {
+                f.got = true;
+                if !f.quick && self.acting.as_ref().is_none_or(|a| a.flight == id) {
+                    (f.won, f.misread) = (true, true);
+                    self.holds_still(id, &action, target.as_ref().map(|t| t.what.as_str()), call);
                 }
             }
             ModelEv::Call { action, call, .. } if !only_marks && let Some(p) = action.beside(size) => {
@@ -3000,6 +3037,13 @@ impl Agent {
                             (self.acting, self.marking) = (None, None);
                             self.led_to(id, words, thought, looks);
                             self.past_days(id, call, from, to);
+                        }
+                    }
+                    Action::Listen { seconds } => {
+                        if self.claim(id) {
+                            (self.acting, self.marking) = (None, None);
+                            self.led_to(id, words, thought, looks);
+                            self.listen(id, call, seconds);
                         }
                     }
                     Action::LookCloser { part } => {
@@ -3337,6 +3381,7 @@ impl Agent {
 
     fn finish(&mut self) {
         if self.task.finished.is_none() {
+            self.stops_listening();
             self.task.ends();
             // what the user has called off does not come back with the next small thing they want
             self.task.was = self.name.take().filter(|_| !self.halted);
@@ -3752,6 +3797,11 @@ impl Agent {
 
     /// `row`: comes right after another step of the same answer.
     fn begin(&mut self, action: Action, call: String, target: Option<Pressed>, row: bool) {
+        // whatever way it has come here, this is the only one that leads to the hands
+        if self.acting.as_ref().is_some_and(|a| self.tied(a.locked, &action)) {
+            self.log.ev("hands_tied", json!({"action": action.name()}));
+            return self.interrupt();
+        }
         self.counter += 1;
         let id = self.counter as usize;
         let Some(a) = &mut self.acting else { return };
@@ -3973,6 +4023,7 @@ impl Agent {
     /// End the current task. It is kept, for the user may want to go on with it.
     fn stop_task(&mut self, why: &str) {
         self.drop_work();
+        self.stops_listening();
         (self.name, self.halted, self.sharp, self.closer, self.filmed) = (None, false, false, None, None);
         let by_user = matches!(why, SAID_STOP | HOTKEY_STOP | PRESSED_STOP);
         if by_user {
@@ -4016,6 +4067,7 @@ impl Agent {
     // ---- confirmation and takeover ----
 
     fn start_confirm(&mut self, id: u64, call: String, what: String) {
+        let what = self.after_listening(what);
         self.interrupt();
         self.counter += 1;
         let step = self.counter as usize;
@@ -4049,6 +4101,9 @@ impl Agent {
 
     fn answer(&mut self, yes: bool, words: &str) {
         let Some(c) = self.take_question() else { return };
+        if yes {
+            self.listening.opens(crate::overheard::Opened::Agreed);
+        }
         if let Some(s) = self.task.steps.iter_mut().find(|s| s.id == c.step) {
             s.result = words.into();
         }
@@ -4136,6 +4191,10 @@ impl Agent {
     fn takes_over(&mut self, did: Option<Touched>) {
         let touch = did.map_or(Touch::Key, |d| d.0);
         self.touch = Instant::now();
+        // whoever watches a video may well stop it or go back in it; the model only listens
+        if self.listening.waits() {
+            return;
+        }
         let going = !self.task.steps.is_empty() && self.task.finished.is_none() && !self.task.resting;
         // before the first step there is nothing to stop: the user may click where the command is meant to go
         let busy = self.acting.is_some() && self.marking.is_none() || going;
@@ -4308,7 +4367,8 @@ impl Agent {
             self.task.phrase_checked = true;
             let u = self.task.utterance.clone();
             if self.confirm.is_some() {
-                if phrases::is_confirm(&u) {
+                // a yes from the loudspeakers is none
+                if phrases::is_confirm(&u) && (self.whole() || !self.listening.locked()) {
                     return self.answer(true, CONFIRMED);
                 }
                 if phrases::is_refusal(&u) {
@@ -4342,6 +4402,7 @@ impl Agent {
             self.ask(why);
         }
         self.look_again(now);
+        self.listens_on(now);
         self.hands_off(quiet);
         if self.acting.as_ref().is_some_and(|a| a.idle.is_some_and(|t| t.elapsed() > ROW_WAIT) && self.flights.get(&a.flight).is_none_or(|f| f.alive.elapsed() > ROW_WAIT)) {
             self.row_over();
@@ -4390,7 +4451,7 @@ impl Agent {
             self.task.vain.0 = IN_VAIN;
         }
         let gone = !self.stands_by() && since > DONE_CLEAR;
-        let calm = self.acting.is_none() && self.flights.is_empty() && self.look.is_none() && self.held.is_none() && self.put_off.is_none() && !self.listening();
+        let calm = self.acting.is_none() && self.flights.is_empty() && self.look.is_none() && self.held.is_none() && self.put_off.is_none() && !self.listening() && !self.listening.waits();
         let free = calm && self.confirm.is_none();
         // a good moment to let the old pictures go
         let long = (self.cfg.provider.keep_tokens as f64 * REST_SHARE) as u64;

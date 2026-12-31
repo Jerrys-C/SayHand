@@ -2778,6 +2778,8 @@ async fn the_model_hears_what_became_of_each_step_of_its_list() {
 mod push_to_talk_tests;
 #[path = "open_mic_tests.rs"]
 mod open_mic_tests;
+#[path = "listening_tests.rs"]
+mod listening_tests;
 #[path = "kept_tests.rs"]
 mod kept_tests;
 #[path = "overtaken_tests.rs"]

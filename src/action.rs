@@ -63,6 +63,8 @@ pub enum Action {
     SwitchDisplay { screen: i32 },
     /// See earlier screens again.
     LookBack { pages: Vec<i32> },
+    /// Listen to what the PC plays for so many seconds. 0: only see what of it was written down already.
+    Listen { seconds: i32 },
     /// Look up what the user did with us on these days, written like 2026-12-26.
     PastDays { from: String, to: String },
     /// The user has said how they want things from now on. What of it is kept is found out from their own words alone, so nothing is said here.
@@ -104,7 +106,7 @@ pub fn draws(name: &str) -> bool {
 
 /// Nothing after one of these can count: what to do then depends on the user, on another picture, or there is nothing left to do.
 pub fn ends_the_answer(name: &str) -> bool {
-    ["wait", "ask_confirm", "switch_display", "look_back", "past_days", "look_closer", "done"].contains(&name)
+    ["wait", "ask_confirm", "switch_display", "look_back", "past_days", "look_closer", "listen", "done"].contains(&name)
 }
 
 /// Neither done to the computer nor drawn on the screen: they may stand anywhere in an answer.
@@ -205,6 +207,7 @@ impl Action {
             "ask_confirm" => Self::AskConfirm { what: s("what")? },
             "switch_display" => Self::SwitchDisplay { screen: n("screen")? },
             "look_back" => Self::LookBack { pages: f.get("pages")?.as_array()?.iter().map(|v| v.as_i64().map(|v| v as i32)).collect::<Option<_>>()? },
+            "listen" => Self::Listen { seconds: n("seconds")? },
             "past_days" => Self::PastDays { from: s("from")?, to: s("to")? },
             "remember" => Self::Remember,
             "look_closer" => {
@@ -379,6 +382,8 @@ impl Action {
             Self::SwitchDisplay { screen } => format!("切换到屏幕 {screen}"),
             Self::LookBack { .. } => "查看之前的画面".into(),
             Self::PastDays { .. } => "查看使用记录".into(),
+            Self::Listen { seconds: ..=0 } => "读取已经听到的话".into(),
+            Self::Listen { seconds } => format!("听电脑播放的声音，最长 {seconds} 秒"),
             Self::Remember => "修改自定义指令".into(),
             Self::LookCloser { part: None } => "请求清晰截图".into(),
             Self::LookCloser { .. } => "放大局部".into(),
@@ -421,6 +426,7 @@ impl Action {
             Self::AskConfirm { what } => format!("ask_confirm({what:?})"),
             Self::SwitchDisplay { screen } => format!("switch_display({screen})"),
             Self::LookBack { pages } => format!("look_back({})", pages.iter().map(i32::to_string).collect::<Vec<_>>().join(", ")),
+            Self::Listen { seconds } => format!("listen({seconds})"),
             Self::PastDays { from, to } => format!("past_days({from} to {to})"),
             Self::Remember => "remember".into(),
             Self::LookCloser { part: None } => "look_closer".into(),
@@ -648,13 +654,17 @@ pub fn tools(p: &Prompts, case: Case) -> Value {
         all.push(f("switch_display", json!({"screen": int})));
     }
     all.push(f("look_back", json!({"pages": {"type": "array", "items": int}})));
+    if case.hears {
+        all.push(f("listen", json!({"seconds": int})));
+    }
     if case.records {
         all.push(f("past_days", json!({"from": string, "to": string})));
     }
     if case.memory {
         all.push(f("remember", json!({})));
     }
-    if case.ask_first {
+    // whoever has listened to a video asks before it does anything, whatever the settings say
+    if case.ask_first || case.hears {
         all.push(f("ask_confirm", json!({"what": string})));
     }
     all.push(f("reply", json!({"x": maybe, "y": maybe, "size": size, "color": color, "plate": plate, "stay": stay,
