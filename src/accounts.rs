@@ -295,6 +295,7 @@ fn chosen(id: &str, value: &str, cfg: &Config) -> Option<Lines> {
         // whoever is chosen here gets to hear what the computer plays; "": nobody
         ("captions", "") => line("captions", "by", ""),
         ("captions", _) => line("captions", "by", Who::named(value)?.ear()?.name()),
+        ("request", "on" | "off") => vec![("captions".into(), "on_request", (value == "on").to_string())],
         ("lower", "on" | "off") => vec![("captions".into(), "lower_while_talking", (value == "on").to_string())],
         ("mic", _) => line("audio", "microphone", value),
         ("mode", "key" | "open") => vec![("hear".into(), "always", (value == "open").to_string())],
@@ -430,6 +431,7 @@ impl Accounts {
             "captions": {
                 "by": cfg.captions_by().map_or("", |e| Who::of(e).name()),
                 "can": hearers,
+                "request": gives("request", "request", if cfg.captions.on_request { "on" } else { "off" }, [["off", "off"], ["on", "on"]]),
                 "row": gives("lower", "lower", if cfg.captions.lower_while_talking { "on" } else { "off" }, [["off", "off"], ["on", "on"]]),
             },
             "prefs": {"lines": memory::items(&self.preferences()), "most": memory::MOST, "log": Self::memory().is_ok_and(|m| m.any())},
@@ -994,6 +996,7 @@ mod tests {
         assert_eq!(lines("captions", "api", &cfg), [("captions".into(), "by", "\"openai\"".into())]);
         assert_eq!(lines("captions", "", &cfg), [("captions".into(), "by", "\"\"".into())]);
         assert_eq!(lines("lower", "off", &cfg), [("captions".into(), "lower_while_talking", "false".into())]);
+        assert_eq!(lines("request", "off", &cfg), [("captions".into(), "on_request", "false".into())]);
         assert!(chosen("captions", "plan", &cfg).is_none() && chosen("captions", "me", &cfg).is_none(), "a plan does not pay for speech");
         // another account for anything else changes nothing here
         cfg.ear = None;

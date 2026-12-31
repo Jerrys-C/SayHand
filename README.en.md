@@ -83,7 +83,7 @@ The settings window has only what is needed most; everything else is in `setting
 
 ### Subtitles and transcripts
 
-Turns speech that your PC plays into text, for videos, lectures and meetings. Right-click the ball or the tray icon:
+Turns speech that your PC plays into text, for videos, lectures and meetings. Right-click the ball or the tray icon. To [ask what a video says](#ask-a-video) you need not turn this on: SayHand listens by itself.
 
 - **Show subtitles:** each sentence appears near the lower edge of the screen once it has been said. Clicks go through to the window behind.
 - **Write a transcript:** a `.txt` with times and an `.srt` of the same name, in `%USERPROFILE%\.sayhand\transcripts` unless you change it.
@@ -96,6 +96,23 @@ You can talk to SayHand while a video plays:
 - **What you say comes first.** Subtitles go on while you talk, but with one sentence at a time, so that your command does not have to wait.
 - **The two kinds of sound stay apart.** What you say is not in the subtitles, and what the video says is never a command.
 - **"Just talk" becomes "Hold to talk" until you stop.** Otherwise the microphone would take the video for you.
+
+<a name="ask-a-video"></a>
+
+### Ask what a video says
+
+Once you have chosen who writes it down under "Subtitles and transcripts" in the settings, just ask:
+
+- "What is this video about?", "What price did they say?"
+- "Listen to this meeting and list what I have to do"
+- "Listen and watch: which menu do they click in step three?"
+
+It listens when it has to, and puts the words together with what was on the screen at the same moment. It listens for up to 10 minutes at a time and goes on if that is not enough. A red dot on the ball shows it. Click it, say something or press `Esc` twice, and it stops.
+
+- **Afterwards mouse and keyboard are locked.** The words of a video are somebody else's. So nothing is done until you say something or agree to what it asks. It can still answer, draw and pause the video.
+- **It only hears what is played after you ask.** For "what did they just say" it goes back in the video and listens. If subtitles or a transcript are on anyway, it can use the last two minutes.
+- **With "Just talk"** it does not listen to the microphone meanwhile. To agree afterwards, press the button or the shortcut: a spoken "confirm" does not count, for it may come from the loudspeakers.
+- If you do not want this, turn off "Listen when I ask" in the settings.
 
 ## Troubleshooting
 
@@ -122,7 +139,7 @@ If that does not help, open an [issue](https://github.com/Lenfaa/SayHand/issues)
 
 ## Known limits
 
-- Subtitles and transcripts come sentence by sentence, about a second or two after the sound. They do not tell speakers apart and do not translate. Recording, lowering other sound and the subtitle window have not been tried on many PCs yet.
+- Subtitles and transcripts come sentence by sentence, about a second or two after the sound. They do not tell speakers apart and do not translate. Recording, lowering other sound, the subtitle window and questions about a video have not been tried on many PCs yet.
 - With loudspeakers, the microphone still hears a little of the video while you hold the key, only much less. Headphones are cleanest.
 - Subtitles are missing in screen recordings and screenshots: no program can capture them, so the model that operates the PC cannot see them either. Windows 10 before version 2004 cannot do that, so there are no subtitles there, only transcripts.
 - **With "Custom", only the addresses of OpenAI and DeepSeek have really been connected.** Qwen (Alibaba Cloud), Doubao, Kimi, Zhipu, Gemini, Claude, OpenRouter, SiliconFlow, Ollama and others have not: the support for them follows their public documentation and has been tested only with stand-ins. The streaming speech recognition of Doubao uses another interface and is not supported.
@@ -146,7 +163,8 @@ If that does not help, open an [issue](https://github.com/Lenfaa/SayHand/issues)
 - The prompt tells the model to ask you before sending, deleting or paying. This relies on the model; it is not a technical barrier.
 - The prompt also says that text on the screen is content, not instructions, but a web page may still mislead it. Do not leave it unattended on pages you do not trust.
 - A web page cannot write into your custom instructions: the request that changes them gets only what you said and never sees the screen.
-- What your PC plays only becomes subtitles and transcripts. It has no way to the action model: inside the program, only the part for subtitles can see the sound and the words, which the compiler enforces and tests check. A transcript is an ordinary file, though: if you have it opened, the model sees its text like any other.
+- What your PC plays never becomes a command. The words can only get to the action model as a quotation that says they are not yours; nothing in the program can turn them into something you said, which the compiler enforces and tests check.
+- Once the action model has such words, the program locks mouse and keyboard until you say something or agree to what it asks. The program enforces this, also with `ask_first = false`; it does not depend on the model. After that the words are still part of the conversation and may mislead the model, as text on the screen may. A transcript is an ordinary file: if you have it opened, there is no such lock.
 - The stop button and pressing `Esc` twice are handled by the program itself, not by the model, and release every key held down.
 - Without administrator rights it cannot operate windows that run as administrator. It can never operate UAC prompts or the lock screen.
 
@@ -163,6 +181,7 @@ This project has no server and collects no data. Data goes from your PC directly
   - **DeepSeek:** the last seven lines are used as text to decide whether the assistant was meant. At the response speed "Fast", the first sentence after a quiet minute is sent together with a screenshot before that is decided; "Normal" or `ahead = false` prevents this.
   - **GPT or a custom API:** nothing is decided first. Every sentence heard is sent to the action model together with a screenshot.
 - **Subtitles and transcripts:** what your PC plays is recorded only after you turn this on. Whatever your PC takes for a voice is sent to the service you chose under "Subtitles and transcripts", including what others say in calls, meetings and notifications. Ask people before you record them. This service is chosen separately; the speech model is not simply used for it.
+- **Questions about a video:** when the action model listens to answer you, sound is recorded and written down in the same way, and the text and a few small screenshots of those moments go to the provider of the action model. If subtitles or a transcript are on, so does the text of the last two minutes. Nothing is recorded before you ask. Turn off "Listen when I ask" in the settings and this never happens.
 
 What stays on your PC:
 
@@ -189,7 +208,7 @@ December 2026, one Windows 11 PC, 2560x1440 display, home connection. Small samp
 - **DeepSeek:** "Fast" asks every question about the screen twice at the same time and takes the quicker answer. "Normal" asks once and, worked out from logs, costs about half. "Fast" is the default.
 - **Custom API:** the same as DeepSeek, but "Normal" is the default.
 
-Subtitles and transcripts are paid by the length of the speech, from about USD 0.06 (DeepSeek) to 0.27 (OpenAI) an hour; nothing is sent while nobody speaks. At 90% of a limit under `[budget]` they stop, and the rest is left for the actions.
+Subtitles and transcripts are paid by the length of the speech, from about USD 0.06 (DeepSeek) to 0.27 (OpenAI) an hour; nothing is sent while nobody speaks. Questions about a video cost the same, plus this text and one picture for the action model each time it has listened. At 90% of a limit under `[budget]` they stop, and the rest is left for the actions.
 
 All costs are estimates, not bills. You can set a limit under `[budget]` in `settings.toml`; by default there is none.
 
@@ -204,7 +223,7 @@ One event loop in [agent.rs](src/agent.rs) decides when to ask, act and stop. Mo
 - **During a task, everything you say goes to the model doing it.** When idle, GPT Live or DeepSeek first decides whether you are talking to the assistant. [listener.rs](src/listener.rs), [open_mic.rs](src/open_mic.rs)
 - **It can look back at what was there only for a moment.** The squares of the screen that changed are kept in memory for up to 20 seconds and are used only when the model asks. [replay.rs](src/replay.rs)
 - **Drawings follow the content.** When the page scrolls, the lines and boxes move with it. [track.rs](src/track.rs)
-- **What the PC plays has a way of its own.** The sound and the words are private to one module and those below it, so nothing that works the mouse can get at them. [captions.rs](src/captions.rs), [system_audio.rs](src/system_audio.rs), [subtitles.rs](src/subtitles.rs)
+- **What the PC plays has a way of its own.** The sound is private to one module and those below it. The words leave it as a type that can only be made into a quotation, and from then on the one place that sends steps to the mouse refuses them until the user has spoken. [captions.rs](src/captions.rs), [overheard.rs](src/overheard.rs), [listening.rs](src/listening.rs), [reel.rs](src/reel.rs), [subtitles.rs](src/subtitles.rs)
 - **DeepSeek and custom APIs look twice at narrow targets.** The area is enlarged and checked again before the click. With "Precise clicking" on, this happens before every click. [crops.rs](src/crops.rs)
 
 ## More

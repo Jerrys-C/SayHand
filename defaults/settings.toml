@@ -97,11 +97,12 @@ keywords = []                      # names to spell correctly, e.g. ["DaVinci Re
 [transcribe.deepseek]
 usd_per_hour = 0.058               # for cost tracking only
 
-[captions]                         # subtitles and transcripts of what the computer plays. It never reaches the model that works the mouse and the keyboard
+[captions]                         # what the computer plays, written down: as subtitles, as a transcript, or for the model when you ask what a video says
 by = ""                            # openai | deepseek | custom, as in [hear]: who writes it down. "": nobody has been chosen yet, the program asks before it listens for the first time
 folder = ""                        # where transcripts go. "": %USERPROFILE%\.sayhand\transcripts
 max_hours = 3.0                    # stop by itself after so many hours (0-24); 0: never
 lines = 2                          # so many lines of subtitles at a time (1-5)
+on_request = true                  # once "by" is chosen, the model may listen by itself when your question needs it. It gets the words and pictures of the same moments; then mouse and keyboard wait until you say something or agree
 pause_mic = true                   # with [hear] always = true: hold the key to talk as long as this goes on, or the microphone would take what the video says for yours
 lower_while_talking = true         # while you hold the key, everything else is played more quietly, as Windows does it during a call. Not with headphones
 

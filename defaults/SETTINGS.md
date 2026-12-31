@@ -152,12 +152,13 @@ When it starts to act. "Just talk" means: only with `[hear] always = true`.
 
 ### [captions]
 
-Subtitles and transcripts of what the PC plays. The words are never sent to the action model.
+What the PC plays, written down: as subtitles, as a transcript, or for the action model when you ask what a video says.
 
 - `by` (`""`): who writes it down, `openai`, `deepseek` or `custom`, as in `[hear] by`. `""`: nobody has been chosen, and you are asked before anything is recorded. To write a name here is to agree that speech the PC plays is sent there.
 - `folder` (`""`): where transcripts go. `""` is `%USERPROFILE%\.sayhand\transcripts`.
 - `max_hours` (3.0): stop by itself after so many hours, 0 to 24. 0 is never.
 - `lines` (2): so many sentences at a time on the screen, 1 to 5.
+- `on_request` (true): once `by` is chosen, the action model may listen by itself when you ask what a video says. It gets the words and pictures of the same moments; then mouse and keyboard are locked until you say something or agree. With false it never listens, and the words are not sent to it.
 - `pause_mic` (true): with "Just talk", hold the key to talk while this is on. With false, speech from the loudspeakers may be taken for a command.
 - `lower_while_talking` (true): while you hold the key and subtitles are on, other programs are lowered. How much is up to Windows, see Sound > Communications.
 
