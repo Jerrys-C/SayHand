@@ -1,8 +1,8 @@
-//! Writes down what is said in what the computer plays: as subtitles, into a file, or both. The user begins and ends it, nobody else can.
+//! Writes down what is said in what the computer plays: as subtitles, into a file, or for the model if it wants to know what a video is about.
 //!
-//! Nothing of it gets to whoever works the mouse and the keyboard, or a video could give orders. That is how it is built, not a promise: what is
-//! played and what was said in it can only be seen in this module and in the ones below it, and all that comes out of here is `News`, which has
-//! no words of anybody in it. What it shows on the screen is left out of the pictures the model gets.
+//! A video must not give orders. What is played never leaves this module, and what was said in it does so in one way only: as `Overheard`, for
+//! whoever has asked for it with a `Sink`. That can be made into a quotation and into nothing else, and it keeps mouse and keyboard still, see
+//! there. `News`, which goes everywhere, has no words of anybody in it. What is shown on the screen is left out of the pictures the model gets.
 //!
 //! While the user talks to us, this goes on but makes room: one question at a time goes to the service, so that their own words are not held up,
 //! and what is left of the budget for the end of it belongs to the work.
@@ -16,6 +16,7 @@ mod transcript;
 use crate::ledger::Ledger;
 use crate::level_meter::SILENT;
 use crate::log::Log;
+use crate::overheard::{Overheard, Sink, Told};
 use crate::transcriber::Transcriber;
 use crate::trouble::Trouble;
 use crate::voice::{Cut, Gate, LENGTH};
@@ -47,6 +48,10 @@ const PAUSE_MOST: Duration = Duration::from_secs(30);
 /// When it is over, what is on its way still gets so much time.
 const LAST: Duration = Duration::from_secs(20);
 const LAST_SHOWN: Duration = Duration::from_secs(3);
+/// Whoever has asked for the words gets those of so much time before that, if they were written down anyway.
+const RECENT: Duration = Duration::from_secs(120);
+/// So long after it was played, whatever was played has arrived here.
+const BEHIND: Duration = Duration::from_millis(1500);
 /// If nothing at all was to be heard for so long, the user should know.
 const NOTHING: Duration = Duration::from_secs(60);
 
@@ -77,11 +82,13 @@ pub struct Want {
     pub window: Option<usize>,
     /// Into two new files in this folder.
     pub folder: Option<PathBuf>,
+    /// To the model, which has asked for them.
+    pub model: Option<Sink>,
 }
 
 impl Want {
     fn any(&self) -> bool {
-        self.terminal || self.window.is_some() || self.folder.is_some()
+        self.terminal || self.window.is_some() || self.folder.is_some() || self.model.is_some()
     }
 }
 
@@ -154,6 +161,7 @@ impl Captions {
         if let Some(f) = file {
             news(News::Writes(f));
         }
+        out.model(how.want.model.clone());
         let news = Arc::new(news);
         let (orders, me) = Orders::new(how.want);
         let work = tokio::spawn(Desk::new(by, ledger, log.clone(), news.clone(), out, how.most, t0).work(sound, loopback, orders));
@@ -215,6 +223,13 @@ struct Out {
     folder: Option<PathBuf>,
     /// What was said from then on is not for the files any more.
     until: Option<Duration>,
+    model: Option<Sink>,
+    /// When the times begin.
+    zero: Option<Instant>,
+    /// The last lines, for a model that only asks after they were said.
+    recent: VecDeque<Line>,
+    /// So much is known, and the model has been told that it is.
+    known: Duration,
 }
 
 impl Out {
@@ -239,9 +254,40 @@ impl Out {
         Ok(Some(path))
     }
 
+    /// Whoever has asked gets what is said from now on, and what was written down shortly before that.
+    fn model(&mut self, to: Option<Sink>) {
+        if self.model == to {
+            return;
+        }
+        self.model = to;
+        if let Some(m) = &self.model {
+            self.recent.iter().for_each(|l| m.tell(self.overheard(l)));
+            self.known = Duration::ZERO;
+        }
+    }
+
+    fn overheard(&self, l: &Line) -> Told {
+        let zero = self.zero.unwrap_or_else(Instant::now);
+        let why = |g: &Gap| match g {
+            Gap::Offline => "the speech service could not be reached",
+            Gap::TooSlow => "the speech service was too slow",
+            Gap::Refused => "the speech service did not take it",
+        };
+        Told::Said(Overheard::new(zero + l.from, zero + l.to, l.text.as_ref().map(Clone::clone).map_err(why)))
+    }
+
+    /// Everything until then is written down, or will never be.
+    fn knows(&mut self, until: Duration) {
+        let (Some(m), Some(zero)) = (&self.model, self.zero) else { return };
+        if until > self.known {
+            self.known = until;
+            m.tell(Told::Until(zero + until));
+        }
+    }
+
     /// Somebody gets to see what comes from now on.
     fn any(&self) -> bool {
-        self.terminal || self.window.is_some() || self.folder.is_some()
+        self.terminal || self.window.is_some() || self.folder.is_some() || self.model.is_some()
     }
 
     /// An error: the files cannot be written any more.
@@ -251,6 +297,13 @@ impl Out {
         }
         if let Some((_, w)) = &self.window {
             w.say(transcript::words(line));
+        }
+        if let Some(m) = &self.model {
+            m.tell(self.overheard(line));
+        }
+        self.recent.push_back(line.clone());
+        while self.recent.front().is_some_and(|l| l.to + RECENT < line.to) {
+            self.recent.pop_front();
         }
         if self.until.is_some_and(|u| line.from >= u) {
             self.files = None;
@@ -300,14 +353,21 @@ struct Desk<N> {
     /// Something was to be heard.
     loud: bool,
     told: bool,
+    /// What is listened to.
+    device: Option<String>,
+    /// Somebody has begun to speak and has not paused yet.
+    begun: Option<Duration>,
+    /// So far there was sound, or it is certain that there was none.
+    until_now: Duration,
 }
 
 /// The number of a piece, and what came of it.
 type Answer = (u64, Result<String, String>);
 
 impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
-    fn new(by: Transcriber, ledger: Ledger, log: Log, news: Arc<N>, out: Out, most: Option<Duration>, t0: Instant) -> Self {
-        Self { by: Arc::new(by), ledger, log, news, out, keep: [KEEP_SHOWN, KEEP_WRITTEN], most, t0, pieces: VecDeque::new(), number: 0, flying: 0, again: PAUSE, until: None, gap: None, written: 0, gaps: 0, loud: false, told: false }
+    fn new(by: Transcriber, ledger: Ledger, log: Log, news: Arc<N>, mut out: Out, most: Option<Duration>, t0: Instant) -> Self {
+        out.zero = Some(t0);
+        Self { by: Arc::new(by), ledger, log, news, out, keep: [KEEP_SHOWN, KEEP_WRITTEN], most, t0, pieces: VecDeque::new(), number: 0, flying: 0, again: PAUSE, until: None, gap: None, written: 0, gaps: 0, loud: false, told: false, device: None, begun: None, until_now: Duration::ZERO }
     }
 
     async fn work(mut self, mut sound: mpsc::Receiver<Heard>, loopback: Loopback, mut o: Orders) -> End {
@@ -322,7 +382,13 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
                         let cuts = gate.hear(s.samples());
                         self.cut(cuts, s.until(), &mut spoken);
                     }
-                    Some(Heard::Opened(name)) => (self.news)(News::Listens(name)),
+                    Some(Heard::Opened(name)) => {
+                        if let Some(m) = &self.out.model {
+                            m.tell(Told::Listens(name.clone()));
+                        }
+                        self.device = Some(name.clone());
+                        (self.news)(News::Listens(name));
+                    }
                     Some(Heard::Lost(why)) => (self.news)(News::Lost(why)),
                     Some(Heard::Ended) => break End::Played,
                     None => break End::Crashed,
@@ -349,6 +415,7 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
                 break End::Trouble(x);
             }
             self.pass_on();
+            self.knows();
             // nothing is paid for that nobody gets to see
             if !self.out.any() {
                 break End::Useless;
@@ -370,8 +437,20 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
         end
     }
 
+    /// How far everything is known by now. Where nothing is played, nothing comes in, and then the time that goes by is known as well.
+    fn knows(&mut self) {
+        let now = self.t0.elapsed().saturating_sub(BEHIND).max(self.until_now);
+        let until = self.pieces.front().map(|p| p.from).into_iter().chain(self.begun).fold(now, Duration::min);
+        self.out.knows(until);
+    }
+
     /// The words go somewhere else from now on.
     fn change(&mut self, want: &Want) {
+        let asked = want.model.is_some() && self.out.model != want.model;
+        self.out.model(want.model.clone());
+        if let (true, Some(m), Some(d)) = (asked, &want.model, &self.device) {
+            m.tell(Told::Listens(d.clone()));
+        }
         if let Err(e) = self.out.show(want.window) {
             (self.news)(News::NotShown(format!("{e:#}")));
         }
@@ -413,6 +492,7 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
 
     /// `until`: when the last sound the gate has heard ended. `spoken`: what may turn out to be a piece.
     fn cut(&mut self, cuts: Vec<Cut>, until: Duration, spoken: &mut Option<Piece>) {
+        self.until_now = self.until_now.max(until);
         for c in cuts {
             match c {
                 Cut::Try(sound, ago) => {
@@ -422,9 +502,13 @@ impl<N: Fn(News) + Send + Sync + 'static> Desk<N> {
                     *spoken = Some(Piece { number: self.number, from, to, sound: Arc::new(sound), state: State::Waits });
                 }
                 // whoever is talked to cannot wait that long, but a subtitle can: only what stands is paid for
-                Cut::Stands => self.pieces.extend(spoken.take()),
+                Cut::Stands => {
+                    self.begun = None;
+                    self.pieces.extend(spoken.take());
+                }
                 Cut::On => *spoken = None,
-                Cut::Begun => {}
+                // the first sounds of a word come before it is certain that it is one
+                Cut::Begun => self.begun = Some(until.saturating_sub(Duration::from_secs(1))),
             }
         }
         let long = |p: &Piece| if matches!(p.state, State::Done(_)) { Duration::ZERO } else { p.to - p.from };

@@ -40,6 +40,7 @@ mod live_rtc;
 mod log;
 mod memory;
 mod offers;
+mod overheard;
 mod overlay;
 mod phrases;
 mod pointer_lease;
@@ -373,7 +374,7 @@ async fn transcribe(cfg: config::Config, mut args: Args) -> Result<()> {
     println!("电脑播放的人声会发给 {} 转写，包括通话、会议和通知里的声音；录别人的话之前请先征得同意", by.name());
     let most = Some(cfg.captions.max_hours).filter(|h| *h > 0.0).map(|h| Duration::from_secs_f64(h * 3600.0));
     let (tx, mut news) = tokio::sync::mpsc::unbounded_channel();
-    let how = How { source, want: Want { terminal: true, window: None, folder }, most: once.or(most) };
+    let how = How { source, want: Want { terminal: true, window: None, folder, model: None }, most: once.or(most) };
     let captions = Captions::start(how, by, ledger.clone(), log, move |n| drop(tx.send(n)))?;
     println!("按 Ctrl+C 停止");
     let mut stopping = false;

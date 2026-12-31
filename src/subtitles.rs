@@ -1,7 +1,10 @@
-//! The switch for subtitles and transcripts in the menus, and how they get along with the microphone.
+//! The switch for subtitles and transcripts in the menus, the ears of the model, and how they get along with the microphone.
+//!
+//! There is one recording for all of them, and one bill. The user switches the first two on and off; the model asks for its own when it wants
+//! to know what is being played, and nobody notices that less: the mark on the ball is the same, and pressing it ends everything.
 //!
 //! The user talks to us and a video plays at the same time. What each of them says takes its own way: the microphone to whoever works, the
-//! sound of the computer to `captions`, and nothing from there ever gets here but `News`. What is left to do is this:
+//! sound of the computer to `captions`, and what comes here from there is `News` without words. What is left to do is this:
 //! - The microphone hears the loudspeakers, too. So as long as the user talks, everything else gets quieter, see `hush`.
 //! - Their words come first: meanwhile captions ask for one thing at a time only.
 //! - Whoever listens all the time would take the video for the user. So for as long as this goes on the user holds the key.
@@ -13,6 +16,7 @@ use crate::hush::Hush;
 use crate::input_hook::GuardEv;
 use crate::ledger::Ledger;
 use crate::log::Log;
+use crate::overheard::{Ears, Sink, Told};
 use crate::prompts::Home;
 use crate::ui::t;
 use anyhow::{Context, Result};
@@ -57,6 +61,8 @@ impl Floor {
 struct State {
     shown: bool,
     written: bool,
+    /// The model wants to hear it.
+    model: Option<Sink>,
     /// Which of them this is: news from one that is over does not count.
     turn: u64,
     on: Option<On>,
@@ -77,7 +83,19 @@ struct On {
 
 impl State {
     fn want(&self, cfg: &Config) -> Result<Want> {
-        Ok(Want { terminal: false, window: self.shown.then_some(cfg.captions.lines), folder: self.written.then(|| crate::transcripts(cfg)).transpose()? })
+        Ok(Want { terminal: false, window: self.shown.then_some(cfg.captions.lines), folder: self.written.then(|| crate::transcripts(cfg)).transpose()?, model: self.model.clone() })
+    }
+
+    fn wanted(&self) -> bool {
+        self.shown || self.written || self.model.is_some()
+    }
+
+    /// Whoever listens all the time must not take a video for the user. While only the model hears it, it leaves the microphone alone by itself:
+    /// to begin the work anew for that would be to give up the very task.
+    fn holds(&mut self, cfg: &Config) -> bool {
+        let begins = !self.held && (self.shown || self.written) && self.model.is_none() && cfg.captions.pause_mic && cfg.always();
+        self.held |= begins;
+        begins
     }
 
     /// The user has begun to talk, or stopped.
@@ -94,7 +112,10 @@ impl State {
         }
     }
 
-    fn over(&mut self) {
+    fn over(&mut self, why: Option<&str>) {
+        if let Some(m) = self.model.take() {
+            m.tell(Told::Over(why.map(String::from)));
+        }
         (self.on, self.hush, self.shown, self.written, self.held, self.wrote) = (None, None, false, false, false, false);
     }
 }
@@ -143,40 +164,54 @@ impl Subtitles {
 
     /// The user wants it, or does not want it any more.
     pub fn toggle(&self, app: &Arc<App>, which: Which) {
-        let mut s = self.state.lock().unwrap();
-        match which {
+        self.change(app, |s| match which {
             Which::Shown => s.shown = !s.shown,
             Which::Written => s.written = !s.written,
-        }
-        if s.on.is_some() && !s.shown && !s.written {
+        });
+    }
+
+    fn change(&self, app: &Arc<App>, what: impl FnOnce(&mut State)) {
+        let mut s = self.state.lock().unwrap();
+        what(&mut s);
+        if !s.wanted() {
+            let on = s.on.is_some();
             drop(s);
-            return self.stop(app);
+            if on {
+                self.stop(app);
+            }
+            return;
         }
-        if let Some(on) = &s.on {
+        if let Some(cfg) = s.on.as_ref().map(|o| o.cfg.clone()) {
             // while it is not there yet, what it has to do is looked at once it is
-            if let Some(c) = &on.captions {
-                match s.want(&on.cfg) {
+            if let Some(c) = s.on.as_ref().and_then(|o| o.captions.as_ref()) {
+                match s.want(&cfg) {
                     Ok(w) => c.want(w),
                     Err(e) => app.ball.note(&format!("{e:#}")),
                 }
+            }
+            let begins = s.holds(&cfg);
+            // whoever hears of it looks in here
+            drop(s);
+            if begins {
+                app.changed(false);
             }
             return;
         }
         let cfg = match settings(app) {
             Ok(c) => c,
             Err(e) => {
-                s.over();
+                s.over(Some("the settings cannot be read"));
                 return app.ball.note(&format!("{e:#}"));
             }
         };
         if cfg.captions_by().is_none() {
             // there it says what goes to whom, and to choose somebody there is to agree to it
-            s.over();
+            s.over(Some("the user has not chosen a speech service for it yet"));
             return app.settings("captions");
         }
         s.turn += 1;
-        s.held = cfg.captions.pause_mic && cfg.always();
-        let (turn, held) = (s.turn, s.held);
+        let held = s.holds(&cfg);
+        let turn = s.turn;
         s.on = Some(On { captions: None, cfg: Box::new(cfg.clone()) });
         drop(s);
         // it is on: that is to be seen before anybody is listened to
@@ -251,7 +286,7 @@ impl Subtitles {
             return;
         }
         let (held, wrote) = (s.held, s.wrote);
-        s.over();
+        s.over(Some(why).filter(|w| !w.is_empty()));
         drop(s);
         app.ball.recording(false);
         if !why.is_empty() {
@@ -271,6 +306,32 @@ impl Subtitles {
         while self.at_it.load(Ordering::Relaxed) > 0 && std::time::Instant::now() < by {
             std::thread::sleep(Duration::from_millis(30));
         }
+    }
+}
+
+/// The ears of the model.
+pub struct ForTheModel(pub Arc<App>);
+
+impl Ears for ForTheModel {
+    fn open(&self, to: Sink) {
+        let said = {
+            let s = self.0.subtitles.state.lock().unwrap();
+            // what is to be read is written down already, and that it is read now is something new
+            s.on.is_some() && s.model.is_none()
+        };
+        self.0.subtitles.change(&self.0, |s| s.model = Some(to));
+        if said {
+            self.0.ball.note(t("操作模型正在读取电脑声音的文字", "The model at work reads what the PC plays"));
+        }
+    }
+
+    fn close(&self) {
+        self.0.subtitles.change(&self.0, |s| s.model = None);
+    }
+
+    fn runs(&self) -> bool {
+        let s = self.0.subtitles.state.lock().unwrap();
+        s.on.as_ref().is_some_and(|o| o.captions.is_some()) && (s.shown || s.written)
     }
 }
 
@@ -317,7 +378,7 @@ async fn begin(app: &Arc<App>, turn: u64, cfg: &Config) -> Result<()> {
         // whoever could still say something is gone
         told.subtitles.at_it.fetch_sub(1, Ordering::Relaxed);
     });
-    let held = {
+    let (held, model) = {
         let mut s = app.subtitles.state.lock().unwrap();
         if s.turn != turn {
             return Ok(());
@@ -328,9 +389,13 @@ async fn begin(app: &Arc<App>, turn: u64, cfg: &Config) -> Result<()> {
         on.captions = Some(captions);
         // they may be talking already
         s.floor();
-        s.held
+        (s.held, s.model.is_some())
     };
-    let sent = t(format!("正在转写电脑播放的声音，发给 {name}"), format!("What this PC plays is written down by {name}"));
+    let sent = if model {
+        t(format!("正在听电脑播放的声音：由 {name} 转写，文字交给操作模型"), format!("Listening to what this PC plays: written down by {name}, for the model at work"))
+    } else {
+        t(format!("正在转写电脑播放的声音，发给 {name}"), format!("What this PC plays is written down by {name}"))
+    };
     app.ball.note(&if held { format!("{sent}\n{}", t("这期间按住快捷键说话", "Meanwhile, hold the key to talk")) } else { sent });
     Ok(())
 }

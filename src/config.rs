@@ -116,8 +116,9 @@ section!(App { language: Language = Language::Auto, proxy: String = String::new(
 section!(Memory { keep_days: u32 = 7 });
 section!(Hotkeys { toggle: String = "ctrl+alt+shift+f9".into(), confirm: String = "ctrl+alt+shift+enter".into(), talk: String = "f8".into() });
 section!(Audio { microphone: String = String::new() });
-// What is said in what the computer plays, see `captions`. Who writes it down is chosen for itself: a call has other people in it.
-section!(Captions { by: String = String::new(), folder: String = String::new(), max_hours: f64 = 3.0, lines: usize = 2, pause_mic: bool = true, lower_while_talking: bool = true });
+// What is said in what the computer plays, see `captions`. Who writes it down is chosen for itself: a call has other people in it. `on_request`:
+// once somebody is chosen, the model may listen to it for something the user has asked, see `overheard`.
+section!(Captions { by: String = String::new(), folder: String = String::new(), max_hours: f64 = 3.0, lines: usize = 2, on_request: bool = true, pause_mic: bool = true, lower_while_talking: bool = true });
 section!(Mouse { size: u32 = 20, rest_s: f64 = 4.0, speed: Speed = Speed::Fast, fast_ms: Way = [180.0, 260.0, 520.0], in_a_row_ms: Way = [110.0, 170.0, 320.0], slow_ms: Way = [380.0, 800.0, 1300.0], still_ms: u64 = 50, patience_ms: u64 = 2000, stroke_ms: u64 = 60 });
 section!(Keyboard { letter_ms: u64 = 15 });
 section!(Model { provider: String = OPENAI.into(), session: bool = true, quick: bool = true, film: bool = true, max_parallel: usize = 3, hedge_ms: u64 = 2500 });
